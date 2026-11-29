@@ -192,7 +192,8 @@ export async function handleEmbeddedSignup(
     if (action !== 'check' && !status.ready)
       throw new ChatError(503, status.reason!, 'EMBEDDED_SIGNUP_NOT_READY');
     const store = await ChatStore.open(env, identity.uid, send, identity.token, true);
-    await requireMetaProvider(store, action !== 'check');
+    // Preparing a popup does not choose a provider. Reserve only before completing it.
+    await requireMetaProvider(store, action === 'complete');
     if (action === 'check') {
       const record = await readChatConnection(store);
       if (!record) throw new ChatError(409, 'Connect WhatsApp first.');

@@ -27,8 +27,10 @@ async function api(action = '', body?: unknown) {
 export default function WhatsAppConnect({
   saved,
   onConnected,
+  guided = false,
 }: {
   saved: ConnectionSummary | null;
+  guided?: boolean;
   onConnected: (connection: ConnectionSummary) => void;
 }) {
   const [status, setStatus] = useState<EmbeddedStatus | null>(null);
@@ -206,7 +208,13 @@ export default function WhatsAppConnect({
           <MessageCircle size={25} />
         </span>
         <div>
-          <h2>{saved ? 'Your WhatsApp connection' : 'Connect your own WhatsApp Business'}</h2>
+          <h2>
+            {saved
+              ? 'Your WhatsApp connection'
+              : guided
+                ? 'Continue in Meta'
+                : 'Connect your own WhatsApp Business'}
+          </h2>
           <p>
             Use your Meta account to select your business and WhatsApp number. Each Google login
             keeps its own connection.
@@ -239,7 +247,13 @@ export default function WhatsAppConnect({
           Meta decides eligibility.
         </p>
       )}
-      {status && !status.ready && <Notice>{status.reason}</Notice>}
+      {status && !status.ready && (
+        <Notice>
+          {guided
+            ? 'Online setup is not available right now. Ask the person who shared this link to check it.'
+            : status.reason}
+        </Notice>
+      )}
       {error && <Notice error>{error}</Notice>}
       {notice && <Notice>{notice}</Notice>}
       <div className="inline-actions">

@@ -153,6 +153,10 @@ const titles: Record<string, string> = {
 };
 export default function Dashboard() {
   const [section, setSection] = useState('overview');
+  useEffect(() => {
+    const destination = new URLSearchParams(window.location.search).get('section');
+    if (destination === 'inbox' || destination === 'whatsapp') setSection(destination);
+  }, []);
   const [serverData, setData] = useState<State>(empty);
   const [config, setConfig] = useState<Configuration | null>(null);
   const [ready, setReady] = useState(false);
@@ -1378,12 +1382,17 @@ export default function Dashboard() {
             </>
           )}
           {section === 'whatsapp' && previewIdentity && (
-            <WhatsAppConnectionOptions
-              key={previewIdentity.uid}
-              onConnectionChange={setWhatsappVerified}
-              onProviderChange={setWhatsappProvider}
-              onOpenInbox={() => navigate('inbox')}
-            />
+            <>
+              <Link href="/connect-whatsapp" className="button secondary guided-whatsapp-entry">
+                <Link2 size={17} /> Customer connection page
+              </Link>
+              <WhatsAppConnectionOptions
+                key={previewIdentity.uid}
+                onConnectionChange={setWhatsappVerified}
+                onProviderChange={setWhatsappProvider}
+                onOpenInbox={() => navigate('inbox')}
+              />
+            </>
           )}
           {section === 'templates' && previewIdentity && whatsappProvider !== 'personal' && (
             <TemplateManager

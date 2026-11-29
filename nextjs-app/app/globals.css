@@ -3959,3 +3959,37 @@ tbody tr:hover {
   align-self: flex-end;
   margin-bottom: 0.4rem;
 }
+
+.guided-whatsapp-card {
+  max-width: 640px;
+}
+.guided-whatsapp-card ol {
+  padding-inline-start: 20px;
+  color: #395951;
+  line-height: 1.6;
+  margin: 0 0 24px;
+}
+.guided-whatsapp-card ol li + li {
+  margin-top: 8px;
+}
+.guided-whatsapp-card .quick-whatsapp-connect {
+  margin-top: 16px;
+}
+.guided-whatsapp-card [role='status'] > svg {
+  vertical-align: middle;
+}
+.guided-whatsapp-connected {
+  display: grid;
+  gap: 12px;
+}
+.guided-whatsapp-entry {
+  margin-bottom: 16px;
+}
+@media (max-width: 480px) {
+  .guided-whatsapp-card {
+    padding: 20px;
+  }
+  .guided-whatsapp-card .quick-whatsapp-connect {
+    padding: 16px;
+  }
+}

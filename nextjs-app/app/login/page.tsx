@@ -42,9 +42,15 @@ export default function Login() {
     if (returnTo && returnTo.length <= 2048) {
       try {
         const target = new URL(returnTo, window.location.origin);
-        if (target.origin === window.location.origin && target.pathname === '/team-invite') {
-          window.location.assign(target.pathname + target.search);
-          return;
+        if (target.origin === window.location.origin) {
+          if (target.pathname === '/connect-whatsapp') {
+            window.location.assign('/connect-whatsapp');
+            return;
+          }
+          if (target.pathname === '/team-invite') {
+            window.location.assign(target.pathname + target.search);
+            return;
+          }
         }
       } catch {
         /* Invalid return paths fall back to the dashboard. */

@@ -246,6 +246,22 @@ test('signup requires a verified portal session and rejects foreign origins', as
   );
   assert.equal(disabled.status, 503);
 });
+test('preparing the customer popup does not reserve or replace a provider', async () => {
+  const uid = users[0];
+  const provider = db().doc(`bpl_customerWorkspaces/${uid}/whatsappProvider/current`);
+  assert.equal((await provider.get()).exists, false);
+  await start(uid);
+  assert.equal((await provider.get()).exists, false);
+  await provider.set({ ownerId: uid, mode: 'personal', locked: true, phone: '+15550000000' });
+  try {
+    const result = await handleEmbeddedSignup(request('/start', uid, {}), env, send);
+    assert.equal(result.status, 409);
+    assert.equal((await provider.get()).data()?.mode, 'personal');
+  } finally {
+    await provider.delete();
+  }
+});
+
 test('real emulator records store scoped encrypted business authorization after Meta callback validation', async () => {
   const response = await complete();
   assert.equal(response.status, 200);
