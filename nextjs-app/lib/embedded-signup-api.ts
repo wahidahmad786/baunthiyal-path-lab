@@ -41,7 +41,7 @@ const expiry = (seconds: unknown) =>
   Number(seconds) > 0 && Number.isFinite(Number(seconds))
     ? new Date(Number(seconds) * 1000).toISOString()
     : null;
-export function embeddedStatus(env: EmbeddedEnvironment): EmbeddedStatus {
+export function embeddedSetupMissing(env: EmbeddedEnvironment) {
   let callbackValid = false;
   try {
     const url = new URL(env.webhookBaseUrl || '');
@@ -49,16 +49,20 @@ export function embeddedStatus(env: EmbeddedEnvironment): EmbeddedStatus {
   } catch {
     /* Not configured. */
   }
-  const ready = !!(
-    env.embeddedEnabled &&
-    idPattern.test(env.metaAppId || '') &&
-    idPattern.test(env.metaConfigId || '') &&
-    (env.metaAppSecret?.length || 0) >= 16 &&
-    /^[a-f0-9]{64}$/i.test(env.encryptionKey) &&
-    env.serviceAccountJson &&
-    env.webhookPublicReady &&
-    callbackValid
-  );
+  const checks: Record<string, boolean> = {
+    META_EMBEDDED_SIGNUP_ENABLED: env.embeddedEnabled === true,
+    META_EMBEDDED_APP_ID: idPattern.test(env.metaAppId || ''),
+    META_EMBEDDED_CONFIG_ID: idPattern.test(env.metaConfigId || ''),
+    META_EMBEDDED_APP_SECRET: (env.metaAppSecret?.trim().length || 0) >= 16,
+    WHATSAPP_CONNECTION_ENCRYPTION_KEY: /^[a-f0-9]{64}$/i.test(env.encryptionKey),
+    WHATSAPP_SERVICE_IDENTITY: !!env.serviceAccountJson,
+    WHATSAPP_WEBHOOK_PUBLIC_READY: env.webhookPublicReady === true,
+    WHATSAPP_WEBHOOK_BASE_URL: callbackValid,
+  };
+  return Object.keys(checks).filter((key) => !checks[key]);
+}
+export function embeddedStatus(env: EmbeddedEnvironment): EmbeddedStatus {
+  const ready = embeddedSetupMissing(env).length === 0;
   return {
     ready,
     appId: ready ? env.metaAppId! : null,
