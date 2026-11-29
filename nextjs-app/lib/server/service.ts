@@ -25,6 +25,7 @@ import {
   MetaError,
 } from './whatsapp';
 import { bannerReference } from '../banner';
+import { seasonalBannerSource, seasonalCampaignForBanner } from '../seasonal-campaigns';
 export const col = (name: string) => db().collection(`bpl_${name}`);
 export const hash = (v: string) => createHash('sha256').update(v).digest('hex');
 export const secretToken = () => randomBytes(24).toString('base64url');
@@ -64,6 +65,7 @@ export async function createOffer(input: OfferInput) {
   return offer;
 }
 export async function getOffer(id: string) {
+  if (!id) throw new HttpError(400, 'Choose a saved offer before launching or testing this draft.');
   const d = await col('offers').doc(id).get();
   if (!d.exists) throw new HttpError(404, 'Offer not found');
   return d.data() as Offer;
@@ -74,7 +76,7 @@ export async function getCampaign(id: string) {
   return d.data() as Campaign;
 }
 export async function createCampaign(input: CampaignInput, uid: string) {
-  await getOffer(input.offerId);
+  if (input.offerId) await getOffer(input.offerId);
   const id = await nextId('campaigns', 'BPL-CMP');
   const c: Campaign = {
     ...input,
@@ -199,6 +201,8 @@ async function messageValues(c: Campaign, customer: Customer, offer: Offer) {
 const bannerMediaCache = new Map<string, { media: string; expires: number }>();
 async function bannerUrl(path: string) {
   if (!path) return undefined;
+  const seasonal = seasonalCampaignForBanner(path);
+  if (seasonal) return new URL(seasonalBannerSource(seasonal), publicOrigin()).toString();
   const reference = bannerReference(path);
   if (reference) {
     const key = `${path}:${process.env.WHATSAPP_PHONE_NUMBER_ID}:${hash(process.env.WHATSAPP_ACCESS_TOKEN || '')}`;

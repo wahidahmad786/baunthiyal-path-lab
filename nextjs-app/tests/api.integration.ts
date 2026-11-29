@@ -485,3 +485,35 @@ test('administrator setup verification checks real emulator services without exp
   assert.equal(report.customers, undefined);
   assert.equal(report.token, undefined);
 });
+
+test('seasonal campaigns can save and edit an image draft without being launchable', async () => {
+  const payload = {
+    name: 'Winter Health Checkup',
+    type: 'Seasonal',
+    audience: { type: 'manual', customerIds: [] },
+    bannerPath: 'seasonal:winter',
+  };
+  const forbidden = await request('campaigns', payload);
+  assert.ok(forbidden.status === 401 || forbidden.status === 403);
+  const created = await request('campaigns', payload, true);
+  assert.equal(created.status, 201, await created.clone().text());
+  const draft = await created.json();
+  assert.equal(draft.status, 'draft');
+  assert.equal(draft.offerId, '');
+  assert.deepEqual(draft.audience.customerIds, []);
+  assert.equal(draft.bannerPath, 'seasonal:winter');
+  const photo = await fetch(base + '/campaign-starters/winter.png');
+  assert.equal(photo.status, 200);
+  assert.match(photo.headers.get('content-type') || '', /^image\/png/);
+  const update = await request(
+    'campaigns/' + draft.id,
+    { ...payload, name: 'Editable Winter Checkup' },
+    true,
+  );
+  assert.equal(update.status, 200, await update.clone().text());
+  const launch = await request('campaigns/' + draft.id + '/launch', {}, true);
+  assert.equal(launch.status, 400, await launch.clone().text());
+  const stored = await col('campaigns').doc(draft.id).get();
+  assert.equal(stored.data()?.status, 'draft');
+  assert.equal(stored.data()?.name, 'Editable Winter Checkup');
+});

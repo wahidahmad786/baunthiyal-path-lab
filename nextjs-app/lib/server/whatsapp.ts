@@ -1,3 +1,4 @@
+import { seasonalCampaignForBanner } from '../seasonal-campaigns';
 import 'server-only';
 import { createHmac } from 'node:crypto';
 import { Template, templateParameters } from '../domain';
@@ -104,6 +105,8 @@ export function validateTemplate(
     if (!variables[key]) throw new HttpError(400, `Map template parameter ${key}`);
   if (!templateParameters(template.body).some((key) => variables[key] === 'booking_link'))
     throw new HttpError(400, 'Map a parameter to the campaign booking link to enable attribution');
+  if (seasonalCampaignForBanner(bannerPath) && template.header !== 'IMAGE')
+    throw new HttpError(400, 'Use an approved image-header template for a seasonal banner.');
   if (template.header === 'IMAGE' && !bannerPath)
     throw new HttpError(400, 'This template requires a promotional banner');
 }

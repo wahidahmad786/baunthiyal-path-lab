@@ -18,6 +18,7 @@ import {
   Send,
   Settings2,
   ShieldCheck,
+  Zap,
 } from 'lucide-react';
 import { startVisiblePolling } from '@/lib/visible-polling';
 import type { Customer } from '@/lib/domain';
@@ -44,7 +45,11 @@ import {
   validateAttachmentFile,
   type AttachmentFile,
 } from './whatsapp-inbox-attachments';
-import type { ConversationMeta, TeamContext } from '@/lib/crm-types';
+import type { ConversationMeta, QuickReply, TeamContext } from '@/lib/crm-types';
+import InboxQuickReplies, {
+  draftWithQuickReply,
+  slashShortcut,
+} from './whatsapp-inbox-quick-replies';
 
 type InboxResponse = ChatInboxResponse;
 type ConversationResponse = ChatDetailResponse;
@@ -265,6 +270,8 @@ export default function WhatsAppInbox({
   const [inboxError, setInboxError] = useState('');
   const [detailError, setDetailError] = useState('');
   const [text, setText] = useState('');
+  const replyInput = useRef<HTMLTextAreaElement>(null);
+  const [quickReplyMode, setQuickReplyMode] = useState<'manual' | 'slash' | null>(null);
   const [attachmentDraft, setAttachmentDraft] = useState<AttachmentFile | null>(null);
   const [caption, setCaption] = useState('');
   const fileInput = useRef<HTMLInputElement>(null);
@@ -328,6 +335,7 @@ export default function WhatsAppInbox({
     setNewChat(false);
     setSyncError('');
     setText('');
+    setQuickReplyMode(null);
     clearAttachment();
     sendAttempt.current = null;
     setAssignmentFilter('all');
@@ -464,6 +472,7 @@ export default function WhatsAppInbox({
     setDetailError('');
     setSendError('');
     setText('');
+    setQuickReplyMode(null);
     clearAttachment();
     sendAttempt.current = null;
     if (!selected) return;
@@ -595,6 +604,7 @@ export default function WhatsAppInbox({
     try {
       const next = validateAttachmentFile(file);
       setAttachmentDraft(next);
+      setQuickReplyMode(null);
       if (next.kind === 'audio') setCaption('');
       attachmentAttempt.current = null;
       setSendError('');
@@ -604,12 +614,35 @@ export default function WhatsAppInbox({
     }
   }
 
+  function closeQuickReplies() {
+    setQuickReplyMode(null);
+    requestAnimationFrame(() => replyInput.current?.focus());
+  }
+
+  function insertQuickReply(reply: Pick<QuickReply, 'text'>) {
+    if (!canWrite || sendInFlight.current || attachmentDraft) return false;
+    const next = draftWithQuickReply(text, reply.text, quickReplyMode === 'slash');
+    if (next.length > 4096) return false;
+    setText(next);
+    setSendError('');
+    closeQuickReplies();
+    return true;
+  }
+
   async function sendMessage() {
     const id = selected;
     const draft = attachmentDraft;
     const value = (draftCanHaveCaption ? caption : draft ? '' : text).trim();
     const uid = labClientAuth().currentUser?.uid;
-    if (!id || !uid || !canReply || (draft ? !canAttach : !value) || sendInFlight.current) return;
+    if (
+      !id ||
+      !uid ||
+      !canReply ||
+      quickReplyMode === 'slash' ||
+      (draft ? !canAttach : !value) ||
+      sendInFlight.current
+    )
+      return;
     sendInFlight.current = true;
     setSending(true);
     setSendError('');
@@ -675,6 +708,7 @@ export default function WhatsAppInbox({
         if (draft) clearAttachment();
         else {
           setText('');
+          setQuickReplyMode(null);
           sendAttempt.current = null;
         }
       } else {
@@ -752,6 +786,7 @@ export default function WhatsAppInbox({
   function chooseContact(id: string) {
     if (selectedRef.current !== id) {
       setText('');
+      setQuickReplyMode(null);
       clearAttachment();
       setSendError('');
       sendAttempt.current = null;
@@ -1029,7 +1064,12 @@ export default function WhatsAppInbox({
                     customerId={activeContact.id}
                     context={team}
                     compact
-                    onQuickReply={setText}
+                    onQuickReply={(reply) => {
+                      if (!insertQuickReply({ text: reply }))
+                        setSendError(
+                          'Remove the attachment or shorten the draft before inserting a quick reply.',
+                        );
+                    }}
                     onChanged={() => {
                       inboxRevision.current = undefined;
                       void refreshInbox(true);
@@ -1170,149 +1210,225 @@ export default function WhatsAppInbox({
                   )
                 )}
               </div>
-              <form
-                className={styles.composer}
-                onSubmit={(event) => {
-                  event.preventDefault();
-                  void sendMessage();
-                }}
-              >
-                {sendError && (
-                  <div className={styles.error} role="alert">
-                    <AlertCircle size={15} />
-                    <span>{sendError}</span>
-                  </div>
-                )}
-                {!canReply && !detailLoading && (
-                  <div className={styles.replyNote} id="whatsapp-reply-requirement" role="status">
-                    <Clock3 size={15} />
-                    <span>
-                      <strong>
-                        {!canWrite
-                          ? 'Read-only team access'
-                          : replyBlock?.title || 'API reply unavailable'}
-                      </strong>
-                      {!canWrite
-                        ? 'Your role can view conversations. Ask the workspace owner for staff access to send replies or add notes.'
-                        : replyBlock?.message ||
-                          'Refresh this conversation before sending a reply.'}
-                    </span>
-                  </div>
-                )}
-                {attachmentDraft && (
-                  <AttachmentDraftPreview
-                    draft={attachmentDraft}
-                    disabled={sending}
-                    onRemove={() => {
-                      clearAttachment();
-                      setSendError('');
+              <div className={styles.composerDock}>
+                {quickReplyMode && team && canWrite && !attachmentDraft && (
+                  <InboxQuickReplies
+                    key={(workspace || ownUid) + ':' + selected}
+                    mode={quickReplyMode}
+                    slashQuery={slashShortcut(text)?.query || ''}
+                    workspace={workspace}
+                    replies={team.quickReplies}
+                    eligibleToManage={team.role === 'owner'}
+                    onClose={closeQuickReplies}
+                    onInsert={insertQuickReply}
+                    onSaved={(reply) => {
+                      setTeam((current) =>
+                        current
+                          ? {
+                              ...current,
+                              quickReplies: [
+                                reply,
+                                ...current.quickReplies.filter((entry) => entry.id !== reply.id),
+                              ],
+                            }
+                          : current,
+                      );
                     }}
                   />
                 )}
-                <div className={styles.composerInput}>
-                  {personalConnection && canWrite && (
-                    <>
-                      <input
-                        ref={fileInput}
-                        type="file"
-                        hidden
-                        aria-label="Choose a file"
-                        accept={acceptedAttachmentFiles}
-                        onChange={(event) => {
-                          chooseAttachment(event.currentTarget.files?.[0]);
-                          event.currentTarget.value = '';
-                        }}
-                      />
+                <form
+                  className={styles.composer}
+                  onSubmit={(event) => {
+                    event.preventDefault();
+                    void sendMessage();
+                  }}
+                >
+                  {sendError && (
+                    <div className={styles.error} role="alert">
+                      <AlertCircle size={15} />
+                      <span>{sendError}</span>
+                    </div>
+                  )}
+                  {!canReply && !detailLoading && (
+                    <div className={styles.replyNote} id="whatsapp-reply-requirement" role="status">
+                      <Clock3 size={15} />
+                      <span>
+                        <strong>
+                          {!canWrite
+                            ? 'Read-only team access'
+                            : replyBlock?.title || 'API reply unavailable'}
+                        </strong>
+                        {!canWrite
+                          ? 'Your role can view conversations. Ask the workspace owner for staff access to send replies or add notes.'
+                          : replyBlock?.message ||
+                            'Refresh this conversation before sending a reply.'}
+                      </span>
+                    </div>
+                  )}
+                  {attachmentDraft && (
+                    <AttachmentDraftPreview
+                      draft={attachmentDraft}
+                      disabled={sending}
+                      onRemove={() => {
+                        clearAttachment();
+                        setSendError('');
+                      }}
+                    />
+                  )}
+                  <div className={styles.composerInput}>
+                    {personalConnection && canWrite && (
+                      <>
+                        <input
+                          ref={fileInput}
+                          type="file"
+                          hidden
+                          aria-label="Choose a file"
+                          accept={acceptedAttachmentFiles}
+                          onChange={(event) => {
+                            chooseAttachment(event.currentTarget.files?.[0]);
+                            event.currentTarget.value = '';
+                          }}
+                        />
+                        <button
+                          type="button"
+                          className={`${styles.iconAction} ${styles.attachButton}`}
+                          onClick={() => fileInput.current?.click()}
+                          disabled={!canAttach || sending}
+                          aria-label="Attach a file"
+                          title="Attach a file (up to 16 MB)"
+                        >
+                          <Paperclip size={21} aria-hidden="true" />
+                        </button>
+                      </>
+                    )}
+                    {canWrite && team && !attachmentDraft && (
                       <button
                         type="button"
                         className={`${styles.iconAction} ${styles.attachButton}`}
-                        onClick={() => fileInput.current?.click()}
-                        disabled={!canAttach || sending}
-                        aria-label="Attach a file"
-                        title="Attach a file (up to 16 MB)"
+                        disabled={sending}
+                        aria-label="Quick replies"
+                        title="Quick replies (or type /)"
+                        aria-expanded={!!quickReplyMode}
+                        aria-controls={quickReplyMode ? 'whatsapp-quick-replies' : undefined}
+                        onClick={() => {
+                          if (quickReplyMode) closeQuickReplies();
+                          else setQuickReplyMode('manual');
+                        }}
                       >
-                        <Paperclip size={21} aria-hidden="true" />
+                        <Zap size={20} aria-hidden="true" />
                       </button>
-                    </>
-                  )}
-                  {draftCanHaveCaption ? (
-                    <textarea
-                      ref={captionInput}
-                      aria-label="Attachment caption"
-                      placeholder="Add a caption (optional)…"
-                      value={caption}
-                      maxLength={maxAttachmentCaption}
-                      rows={1}
-                      disabled={sending || !canAttach}
-                      onChange={(event) => {
-                        setCaption(event.target.value);
-                        setSendError('');
-                      }}
-                    />
-                  ) : !attachmentDraft ? (
-                    <textarea
-                      aria-label="WhatsApp reply"
-                      aria-describedby={
-                        !canReply && !detailLoading ? 'whatsapp-reply-requirement' : undefined
-                      }
-                      placeholder={
-                        !canWrite
-                          ? 'Read-only team access'
-                          : canReply
-                            ? personalConnection
-                              ? 'Type a message…'
-                              : 'Type an API reply…'
-                            : personalConnection
-                              ? 'Connect WhatsApp to send your message…'
-                              : 'Draft a message for the WhatsApp app (API reply unavailable)…'
-                      }
-                      value={text}
-                      maxLength={4096}
-                      rows={1}
-                      disabled={sending || !canWrite}
-                      onChange={(event) => {
-                        setText(event.target.value);
-                        setSendError('');
-                      }}
-                      onKeyDown={(event) => {
-                        if (
-                          event.key === 'Enter' &&
-                          !event.shiftKey &&
-                          !event.nativeEvent.isComposing &&
-                          canReply
-                        ) {
-                          event.preventDefault();
-                          void sendMessage();
+                    )}
+                    {draftCanHaveCaption ? (
+                      <textarea
+                        ref={captionInput}
+                        aria-label="Attachment caption"
+                        placeholder="Add a caption (optional)…"
+                        value={caption}
+                        maxLength={maxAttachmentCaption}
+                        rows={1}
+                        disabled={sending || !canAttach}
+                        onChange={(event) => {
+                          setCaption(event.target.value);
+                          setSendError('');
+                        }}
+                      />
+                    ) : !attachmentDraft ? (
+                      <textarea
+                        ref={replyInput}
+                        aria-label="WhatsApp reply"
+                        aria-describedby={
+                          !canReply && !detailLoading ? 'whatsapp-reply-requirement' : undefined
                         }
-                      }}
-                    />
-                  ) : (
-                    <span className={styles.captionUnavailable}>
-                      Audio sends without a caption.
-                    </span>
+                        placeholder={
+                          !canWrite
+                            ? 'Read-only team access'
+                            : canReply
+                              ? personalConnection
+                                ? 'Type a message…'
+                                : 'Type an API reply…'
+                              : personalConnection
+                                ? 'Connect WhatsApp to send your message…'
+                                : 'Draft a message for the WhatsApp app (API reply unavailable)…'
+                        }
+                        value={text}
+                        maxLength={4096}
+                        rows={1}
+                        disabled={sending || !canWrite}
+                        onChange={(event) => {
+                          const draft = event.target.value;
+                          setText(draft);
+                          setSendError('');
+                          if (team && canWrite && slashShortcut(draft)) setQuickReplyMode('slash');
+                          else if (quickReplyMode === 'slash') setQuickReplyMode(null);
+                        }}
+                        onKeyDown={(event) => {
+                          if (event.key === 'Escape' && quickReplyMode) {
+                            event.preventDefault();
+                            closeQuickReplies();
+                            return;
+                          }
+                          if (event.key === 'ArrowDown' && quickReplyMode) {
+                            const candidate = document.querySelector<HTMLButtonElement>(
+                              '#whatsapp-quick-replies button[aria-label^="Insert "]',
+                            );
+                            if (candidate) {
+                              event.preventDefault();
+                              candidate.focus();
+                              return;
+                            }
+                          }
+                          if (
+                            event.key === 'Enter' &&
+                            !event.shiftKey &&
+                            quickReplyMode &&
+                            !event.nativeEvent.isComposing
+                          ) {
+                            event.preventDefault();
+                            return;
+                          }
+                          if (
+                            event.key === 'Enter' &&
+                            !event.shiftKey &&
+                            !event.nativeEvent.isComposing &&
+                            canReply
+                          ) {
+                            event.preventDefault();
+                            void sendMessage();
+                          }
+                        }}
+                      />
+                    ) : (
+                      <span className={styles.captionUnavailable}>
+                        Audio sends without a caption.
+                      </span>
+                    )}
+                    <button
+                      type="submit"
+                      className={styles.sendButton}
+                      disabled={
+                        sending ||
+                        quickReplyMode === 'slash' ||
+                        (attachmentDraft ? !canAttach : !canReply || !text.trim())
+                      }
+                      aria-label={attachmentDraft ? 'Send WhatsApp file' : 'Send WhatsApp reply'}
+                      title={attachmentDraft ? 'Send file' : 'Send reply'}
+                    >
+                      {sending ? <LoaderCircle className="spin" size={20} /> : <Send size={20} />}
+                    </button>
+                  </div>
+                  {!attachmentDraft && canWrite && !canReply && activeContact && text.trim() && (
+                    <a
+                      className={`button secondary small-button ${styles.manualDraft}`}
+                      href={chatLink(activeContact.phone, text.trim())}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                    >
+                      <ExternalLink size={14} />
+                      Open WhatsApp app with this draft
+                    </a>
                   )}
-                  <button
-                    type="submit"
-                    className={styles.sendButton}
-                    disabled={sending || (attachmentDraft ? !canAttach : !canReply || !text.trim())}
-                    aria-label={attachmentDraft ? 'Send WhatsApp file' : 'Send WhatsApp reply'}
-                    title={attachmentDraft ? 'Send file' : 'Send reply'}
-                  >
-                    {sending ? <LoaderCircle className="spin" size={20} /> : <Send size={20} />}
-                  </button>
-                </div>
-                {!attachmentDraft && canWrite && !canReply && activeContact && text.trim() && (
-                  <a
-                    className={`button secondary small-button ${styles.manualDraft}`}
-                    href={chatLink(activeContact.phone, text.trim())}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                  >
-                    <ExternalLink size={14} />
-                    Open WhatsApp app with this draft
-                  </a>
-                )}
-              </form>
+                </form>
+              </div>
             </>
           ) : (
             <div className={styles.welcome}>

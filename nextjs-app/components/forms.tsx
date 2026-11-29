@@ -32,6 +32,13 @@ import { api, accountApi, Modal, Field, Notice, Submit, dateLabel } from './ui';
 import type { Configuration, State, TestRecord } from './dashboard';
 import type { SetupReport } from '@/lib/setup-types';
 import { CampaignBanner } from './campaign-banner';
+import { SeasonalStarters } from './seasonal-starters';
+import {
+  seasonalBannerPath,
+  seasonalBannerSource,
+  seasonalCampaignForBanner,
+  seasonalMessageDraft,
+} from '@/lib/seasonal-campaigns';
 import {
   campaignCsvMaxBytes,
   campaignSelectionLimit,
@@ -40,6 +47,10 @@ import {
 } from '@/lib/campaign-csv';
 const localDate = (offset = 0) => {
   const d = new Date(Date.now() + offset * 86400000);
+  return new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
+};
+const localInputDate = (date: string) => {
+  const d = new Date(date);
   return new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
 };
 const toISO = (value: string) => new Date(value).toISOString();
@@ -144,6 +155,8 @@ export function CampaignForm({
   };
   const audience = (v: Partial<CampaignInput['audience']>) =>
     update({ audience: { ...input.audience, ...v } });
+  const seasonal = seasonalCampaignForBanner(input.bannerPath);
+  const visibleBanner = seasonal ? seasonalBannerSource(seasonal) : bannerPreview;
   const offer = data.offers.find((o) => o.id === input.offerId);
   const template = templates.find((t) => t.id === input.templateId);
   const opted = data.customers.filter((c) => c.marketing.status === 'opted_in');
@@ -292,6 +305,15 @@ export function CampaignForm({
       title: 'Eligible audience checked',
       detail: 'Estimate the audience to confirm at least one customer with marketing consent.',
     },
+    ...(seasonal && template
+      ? [
+          {
+            ready: template.header === 'IMAGE',
+            title: 'Seasonal image can be sent',
+            detail: 'Choose an approved image-header template, or remove the seasonal banner.',
+          },
+        ]
+      : []),
     ...(template?.header === 'IMAGE'
       ? [
           {
@@ -319,7 +341,9 @@ export function CampaignForm({
         template.body,
         Object.fromEntries(Object.entries(input.variables).map(([k, v]) => [k, values[v]])),
       )
-    : 'Hello {{customer_name}} 👋\n\n🩺 Special Health Checkup Offer!\n\nGreetings from Baunthiyal Path Lab.\n\n🎉 Get a special discount on our health checkup packages.\n\n🧪 Package: Full Body Health Checkup\n💰 Regular Price: ₹1,499\n🔥 Offer Price: ₹999\n\n📅 Offer Valid Until: {{expiry_date}}\n📍 Visit Baunthiyal Path Lab\n📞 Contact: {{lab_phone}}\n\nBook Now: {{booking_link}}\n\nBaunthiyal Path Lab\nYour Health, Our Priority\n\nReply STOP to opt out of promotional messages.';
+    : seasonal
+      ? seasonalMessageDraft(seasonal).replace('{{1}}', '[campaign booking link]')
+      : 'Hello from Baunthiyal Path Lab. Ask our team about the available health checkup packages, current prices and appointments.\n\nReply STOP to opt out of promotional messages.';
   async function save(launch = false) {
     setError('');
     setBusy(true);
@@ -371,6 +395,20 @@ export function CampaignForm({
         )}
         {step === 0 && (
           <>
+            <SeasonalStarters
+              disabled={busy}
+              onSelect={(starter) => {
+                setBannerPreview('');
+                update({
+                  name: starter.title,
+                  type: starter.campaignType,
+                  bannerPath: seasonalBannerPath(starter),
+                  ...(!existing
+                    ? { audience: { type: 'manual', testIds: [], groups: [], customerIds: [] } }
+                    : {}),
+                });
+              }}
+            />
             <div className="form-grid">
               <Field label="Campaign name">
                 <input
@@ -414,8 +452,8 @@ export function CampaignForm({
             </Field>
             {!data.offers.length && (
               <Notice>
-                Create a test or package and an offer under “Offers & packages” before saving a
-                campaign.
+                You can save a draft now. Create a priced offer under “Offers & packages” before
+                launching the campaign.
               </Notice>
             )}
             {offer && (
@@ -855,7 +893,7 @@ export function CampaignForm({
                     ))}
                   </>
                 )}
-                {bannerPreview && template && template.header !== 'IMAGE' && (
+                {visibleBanner && template && template.header !== 'IMAGE' && (
                   <Notice>
                     This template has no image header. Choose an image-header template to send your
                     banner with the message.
@@ -882,10 +920,10 @@ export function CampaignForm({
                     {template ? 'TEMPLATE PREVIEW' : 'ILLUSTRATIVE EXAMPLE'}
                   </span>
                   <div className="preview-bubble">
-                    {(!template || template.header === 'IMAGE') && bannerPreview && (
+                    {(!template || template.header === 'IMAGE') && visibleBanner && (
                       <img
                         className="message-banner"
-                        src={bannerPreview}
+                        src={visibleBanner}
                         alt="Campaign banner in WhatsApp preview"
                       />
                     )}
@@ -1025,6 +1063,17 @@ export function OfferForm({
       >
         <div className="modal-body">
           {error && <Notice error>{error}</Notice>}
+          <SeasonalStarters
+            disabled={busy}
+            onSelect={(starter) => {
+              setTitle(starter.title);
+              setDescription(starter.description);
+              setType(starter.offerType);
+              setRule('all');
+              setStart(localInputDate(starter.startsAt));
+              setEnd(localInputDate(starter.expiresAt));
+            }}
+          />
           <div className="form-grid">
             <Field label="Offer title">
               <input

@@ -4,6 +4,7 @@ import { ImagePlus, LoaderCircle } from 'lucide-react';
 import { labClientAuth } from '@/lib/client-auth';
 import { bannerReference } from '@/lib/banner';
 import { prepareBanner } from '@/lib/banner-client';
+import { seasonalBannerSource, seasonalCampaignForBanner } from '@/lib/seasonal-campaigns';
 
 export function CampaignBanner({
   path,
@@ -38,6 +39,11 @@ export function CampaignBanner({
     [],
   );
   useEffect(() => {
+    if (seasonalCampaignForBanner(path)) {
+      setError('');
+      show('');
+      return;
+    }
     const reference = bannerReference(path);
     if (!reference || currentUrl.current) return;
     const request = revision.current;
@@ -59,11 +65,13 @@ export function CampaignBanner({
       active = false;
     };
   }, [path]);
+  const seasonal = seasonalCampaignForBanner(path);
+  const imageUrl = seasonal ? seasonalBannerSource(seasonal) : preview;
   return (
     <div className="campaign-banner-field">
       <label className="upload-field" aria-busy={uploading}>
-        {preview ? (
-          <img className="banner-thumbnail" src={preview} alt="Selected promotional banner" />
+        {imageUrl ? (
+          <img className="banner-thumbnail" src={imageUrl} alt="Selected promotional banner" />
         ) : (
           <ImagePlus size={26} />
         )}
@@ -124,9 +132,9 @@ export function CampaignBanner({
           }}
         />
       </label>
-      {preview && (
+      {imageUrl && (
         <div className="banner-preview">
-          <img src={preview} alt="Promotional banner preview" />
+          <img src={imageUrl} alt="Promotional banner preview" />
           <button
             type="button"
             className="text-button"

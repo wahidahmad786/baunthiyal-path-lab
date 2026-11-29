@@ -61,7 +61,7 @@ export type Offer = OfferInput & {
 export const campaignSchema = z.object({
   name: z.string().trim().min(3).max(120),
   type: z.enum(['Health package', 'Festival', 'Seasonal', 'Retention', 'Referral', 'Custom']),
-  offerId: z.string().min(1).max(100),
+  offerId: z.string().max(100).default(''),
   templateId: z.string().max(200).default(''),
   variables: z
     .record(

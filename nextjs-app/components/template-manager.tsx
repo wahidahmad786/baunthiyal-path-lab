@@ -3,6 +3,9 @@ import { useEffect, useState } from 'react';
 import { Copy, FileText, LoaderCircle, Plus, RefreshCw, Send } from 'lucide-react';
 import { accountApi, Field, Notice } from './ui';
 import { CampaignBanner } from './campaign-banner';
+import { SeasonalStarters } from './seasonal-starters';
+import { seasonalBannerSource, type SeasonalCampaign } from '@/lib/seasonal-campaigns';
+import { labClientAuth } from '@/lib/client-auth';
 import {
   newTemplateDraft,
   positionalVariables,
@@ -125,6 +128,47 @@ export default function TemplateManager({ onOpenIntegration }: { onOpenIntegrati
       name: draft.name.slice(0, 90) + '_copy',
     } as TemplateDraftInput);
   }
+  async function chooseSeasonal(starter: SeasonalCampaign) {
+    choose();
+    const name = `bpl_${starter.id.replace('-', '_')}_checkup_${starter.id === 'new-year' ? '2027' : '2026'}`;
+    setInput({
+      ...newTemplateDraft(),
+      name,
+      headerType: 'IMAGE',
+      body: `${starter.message}
+
+Book here: {{1}}
+
+Contact the lab for package details.`,
+      examples: [`${window.location.origin}/book/example`],
+    });
+    setBusy('starter');
+    try {
+      const user = labClientAuth().currentUser;
+      if (!user) throw new Error('Sign in to save a campaign image.');
+      const asset = await fetch(seasonalBannerSource(starter));
+      if (!asset.ok) throw new Error('Could not load this starter image.');
+      const image = await asset.blob();
+      const response = await fetch('/api/account/banners', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${await user.getIdToken()}`,
+          'Content-Type': 'image/png',
+          'X-Banner-Name': `${starter.id}.png`,
+        },
+        body: image,
+      });
+      const result = await response.json();
+      if (!response.ok || typeof result.path !== 'string') {
+        throw new Error(result.error || 'Could not attach this starter image.');
+      }
+      setInput((draft) => ({ ...draft, bannerPath: result.path }));
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Could not attach this starter image.');
+    } finally {
+      setBusy('');
+    }
+  }
   const readOnly = !!editing && editing.state !== 'DRAFT';
   const previewBody = input.body.replace(
     /\{\{(\d+)\}\}/g,
@@ -181,6 +225,10 @@ export default function TemplateManager({ onOpenIntegration }: { onOpenIntegrati
               New draft
             </button>
           </div>
+          <SeasonalStarters
+            disabled={!!busy || uploading}
+            onSelect={(starter) => void chooseSeasonal(starter)}
+          />
           <form
             onSubmit={(event) => {
               event.preventDefault();

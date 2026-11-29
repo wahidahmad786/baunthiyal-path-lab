@@ -3993,3 +3993,37 @@ tbody tr:hover {
     padding: 16px;
   }
 }
+
+.seasonal-starters {
+  display: grid;
+  gap: 12px;
+  padding: 14px;
+  margin-bottom: 15px;
+  border: 1px solid #dbe9e4;
+  background: #f3faf7;
+  color: #183c32;
+  border-radius: 14px;
+}
+.seasonal-starters-heading { display: flex; align-items: flex-start; gap: 10px; }
+.seasonal-starters-heading p { margin: 3px 0 0; font-size: 13px; color: #4a645b; }
+.seasonal-starters-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 9px; }
+.seasonal-starters-grid button {
+  display: grid;
+  align-content: start;
+  gap: 7px;
+  min-width: 0;
+  border: 1px solid #dbe9e4;
+  border-radius: 11px;
+  padding: 6px;
+  background: #fff;
+  color: #183c32;
+  text-align: left;
+  cursor: pointer;
+}
+.seasonal-starters-grid button:hover { border-color: #36836a; }
+.seasonal-starters-grid button:focus-visible { outline: 2px solid #176e56; outline-offset: 2px; }
+.seasonal-starters-grid button:disabled { cursor: not-allowed; opacity: .65; }
+.seasonal-starters-grid img { width: 100%; height: auto; aspect-ratio: 1; object-fit: cover; border-radius: 7px; }
+.seasonal-starters-grid span { font-size: 12px; line-height: 1.3; font-weight: 700; padding: 0 1px 3px; }
+.seasonal-message-draft { display: grid; gap: 7px; margin-top: 13px; }
+.seasonal-message-draft textarea { width: 100%; resize: vertical; }

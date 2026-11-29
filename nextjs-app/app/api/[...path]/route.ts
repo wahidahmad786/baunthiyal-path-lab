@@ -451,7 +451,7 @@ export async function POST(request: NextRequest, context: Context) {
       }
       if (!action) {
         const input = campaignSchema.parse(await body(request));
-        await getOffer(input.offerId);
+        if (input.offerId) await getOffer(input.offerId);
         await db().runTransaction(async (tx) => {
           const ref = col('campaigns').doc(id);
           const c = await tx.get(ref);
