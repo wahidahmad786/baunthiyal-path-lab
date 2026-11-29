@@ -1,7 +1,7 @@
 import type { Metadata } from 'next';
 import './globals.css';
 export const metadata: Metadata = {
-  title: 'Baunthiyal Path Lab | Marketing & Campaigns',
+  title: 'Baunthiyal Path Lab | WhatsApp workspace',
   description:
     'Your Health, Our Priority. Secure diagnostic collection center campaign management.',
   icons: { icon: '/logo.svg' },

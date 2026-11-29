@@ -783,6 +783,8 @@ export default function WhatsAppInbox({
       setOlderLoading(false);
     }
   }
+  const mobileBack = useRef<HTMLButtonElement>(null);
+  const lastThread = useRef<HTMLButtonElement | null>(null);
   function chooseContact(id: string) {
     if (selectedRef.current !== id) {
       setText('');
@@ -794,13 +796,7 @@ export default function WhatsAppInbox({
     setSelected(id);
     onSelect?.(id);
     if (window.matchMedia('(max-width: 690px)').matches)
-      setTimeout(
-        () =>
-          document
-            .getElementById('whatsapp-chat-pane')
-            ?.scrollIntoView({ block: 'start', behavior: 'smooth' }),
-        50,
-      );
+      requestAnimationFrame(() => mobileBack.current?.focus());
   }
 
   return (
@@ -960,7 +956,10 @@ export default function WhatsAppInbox({
                   type="button"
                   key={item.id}
                   className={`${styles.contact} ${selected === item.id ? styles.selected : ''}`}
-                  onClick={() => chooseContact(item.id)}
+                  onClick={(event) => {
+                    lastThread.current = event.currentTarget;
+                    chooseContact(item.id);
+                  }}
                   aria-pressed={selected === item.id}
                 >
                   <ChatAvatar
@@ -1019,10 +1018,12 @@ export default function WhatsAppInbox({
               <header className={styles.chatHeader}>
                 <button
                   type="button"
+                  ref={mobileBack}
                   className={`${styles.iconAction} ${styles.backButton}`}
                   onClick={() => {
                     setSelected(null);
                     onSelect?.(null);
+                    requestAnimationFrame(() => lastThread.current?.focus());
                   }}
                   aria-label="Back to chats"
                 >

@@ -126,20 +126,36 @@ const empty: State = {
   totalCustomers: 0,
   optedIn: 0,
 };
-const nav = [
-  { id: 'overview', label: 'Overview', icon: LayoutDashboard },
-  { id: 'campaigns', label: 'All campaigns', icon: Send },
-  { id: 'catalog', label: 'Tests & packages', icon: FlaskConical },
-  { id: 'offers', label: 'Offers & packages', icon: Tag },
-  { id: 'audience', label: 'Customer audience', icon: Users },
-  { id: 'inbox', label: 'WhatsApp Inbox', icon: MessageCircle },
-  { id: 'templates', label: 'Template Manager', icon: FileText },
-  { id: 'team', label: 'Team & quick replies', icon: Users },
-  { id: 'bookings', label: 'Booking requests', icon: CalendarDays },
-  { id: 'analytics', label: 'Campaign analytics', icon: BarChart3 },
+const navigation = [
+  {
+    label: 'Workspace',
+    items: [
+      { id: 'overview', label: 'Overview', icon: LayoutDashboard },
+      { id: 'inbox', label: 'WhatsApp inbox', icon: MessageCircle },
+      { id: 'audience', label: 'Contacts', icon: Users },
+      { id: 'bookings', label: 'Bookings', icon: CalendarDays },
+    ],
+  },
+  {
+    label: 'Outreach',
+    items: [
+      { id: 'campaigns', label: 'Campaigns', icon: Send },
+      { id: 'templates', label: 'Templates', icon: FileText },
+      { id: 'offers', label: 'Offers', icon: Tag },
+      { id: 'analytics', label: 'Analytics', icon: BarChart3 },
+    ],
+  },
+  {
+    label: 'Lab settings',
+    items: [
+      { id: 'catalog', label: 'Tests & packages', icon: FlaskConical },
+      { id: 'team', label: 'Team & quick replies', icon: Users },
+      { id: 'whatsapp', label: 'WhatsApp connection', icon: Settings2 },
+    ],
+  },
 ];
 const titles: Record<string, string> = {
-  overview: 'Marketing & campaigns',
+  overview: 'Workspace overview',
   campaigns: 'All campaigns',
   offers: 'Offers & packages',
   audience: 'Customer audience',
@@ -492,6 +508,32 @@ export default function Dashboard() {
     setSelected(c || null);
     setModal('campaign');
   }
+  const activity =
+    section === 'overview'
+      ? [
+          ...data.campaigns.map((c) => ({
+            key: 'campaign-' + c.id,
+            title: c.name,
+            kind: 'Campaign · ' + c.status,
+            at: c.updatedAt || c.createdAt,
+            icon: Send,
+            open: () => {
+              setSelected(c);
+              setModal('detail');
+            },
+          })),
+          ...data.bookings.map((b) => ({
+            key: 'booking-' + b.id,
+            title: 'Booking request received',
+            kind: 'Booking · ' + b.status,
+            at: b.createdAt,
+            icon: CalendarDays,
+            open: () => navigate('bookings'),
+          })),
+        ]
+          .sort((a, b) => Date.parse(b.at) - Date.parse(a.at))
+          .slice(0, 4)
+      : [];
   const consentCustomer = modal?.startsWith('consent:')
     ? data.customers.find((c) => c.id === modal.split(':')[1])
     : undefined;
@@ -530,41 +572,29 @@ export default function Dashboard() {
             <small>{BRAND.tagline}</small>
           </span>
         </Link>
-        <div className="workspace-tag">
-          <span className="tiny-cross">+</span> LAB MANAGEMENT <span className="version">v1.0</span>
-        </div>
-        <div className="side-label">WORKSPACE</div>
-        <button className="side-item dashboard-link" onClick={() => navigate('overview')}>
-          <Activity size={18} />
-          Admin dashboard
-          <ChevronRight size={14} />
-        </button>
-        <div className="side-label section-label">MARKETING & CAMPAIGNS</div>
-        <nav aria-label="Marketing & Campaigns">
-          {nav
-            .filter((n) => whatsappProvider !== 'personal' || n.id !== 'templates')
-            .map((n) => (
-              <button
-                key={n.id}
-                className={`side-item ${section === n.id ? 'active' : ''}`}
-                onClick={() => navigate(n.id)}
-              >
-                <n.icon size={18} />
-                {n.label}
-                {n.id === 'bookings' && requests > 0 ? (
-                  <span className="count">{requests}</span>
-                ) : null}
-              </button>
-            ))}
+        <nav aria-label="Workspace navigation">
+          {navigation.map((group) => (
+            <div key={group.label}>
+              <div className="side-label section-label">{group.label}</div>
+              {group.items
+                .filter((item) => whatsappProvider !== 'personal' || item.id !== 'templates')
+                .map((item) => (
+                  <button
+                    key={item.id}
+                    aria-current={section === item.id ? 'page' : undefined}
+                    className={`side-item ${section === item.id ? 'active' : ''}`}
+                    onClick={() => navigate(item.id)}
+                  >
+                    <item.icon size={18} />
+                    {item.label}
+                    {item.id === 'bookings' && requests > 0 && (
+                      <span className="count">{requests}</span>
+                    )}
+                  </button>
+                ))}
+            </div>
+          ))}
         </nav>
-        <div className="side-label section-label">MANAGE</div>
-        <button
-          className={`side-item ${section === 'whatsapp' ? 'active' : ''}`}
-          onClick={() => navigate('whatsapp')}
-        >
-          <Settings2 size={18} />
-          WhatsApp Integration
-        </button>
         {process.env.NEXT_PUBLIC_EXISTING_PORTAL_URL && (
           <a className="side-item" href={process.env.NEXT_PUBLIC_EXISTING_PORTAL_URL}>
             <ClipboardList size={18} />
@@ -574,16 +604,6 @@ export default function Dashboard() {
         )}
         <div className="sidebar-bottom">
           <LegalLinks />
-          <div className="consent-card">
-            <div className="consent-icon">
-              <ShieldCheck size={20} />
-            </div>
-            <strong>Care begins with consent</strong>
-            <p>Reach the right people, with their permission. Every time.</p>
-            <button onClick={() => navigate('audience')}>
-              Manage preferences <ArrowRight size={14} />
-            </button>
-          </div>
           <div className="side-user">
             <div className="avatar">{ready || previewIdentity ? 'AD' : 'BL'}</div>
             <span>
@@ -640,7 +660,7 @@ export default function Dashboard() {
             </button>
             <span>Workspace</span>
             <ChevronRight size={13} />
-            <strong>Marketing & campaigns</strong>
+            <strong>{titles[section]}</strong>
           </div>
           <div className="topbar-actions">
             <span
@@ -675,16 +695,16 @@ export default function Dashboard() {
             <div className="avatar small">BL</div>
           </div>
         </header>
-        <main>
+        <main
+          key={section}
+          className={section === 'inbox' ? 'workspace-page inbox-page' : 'workspace-page'}
+        >
           <div className="page-heading">
             <div>
-              <div className="eyebrow">
-                <span /> BAUNTHIYAL PATH LAB
-              </div>
               <h1>{titles[section]}</h1>
               <p>
                 {section === 'overview'
-                  ? 'Meaningful connections. Healthier communities.'
+                  ? 'Track outreach, bookings and recent lab activity.'
                   : section === 'campaigns'
                     ? 'Create, manage, and measure every patient outreach campaign.'
                     : section === 'catalog'
@@ -708,15 +728,23 @@ export default function Dashboard() {
             </div>
             {!['whatsapp', 'inbox', 'catalog', 'templates', 'team'].includes(section) && (
               <div className="heading-actions">
-                <button
-                  className="button secondary"
-                  onClick={() => {
-                    setModal('export');
-                  }}
-                >
-                  <ArrowDownToLine size={16} />
-                  <span>Export report</span>
-                </button>
+                {section === 'overview' && previewIdentity && (
+                  <button className="button secondary" onClick={() => navigate('inbox')}>
+                    <MessageCircle size={16} />
+                    Open inbox
+                  </button>
+                )}
+                {(section !== 'overview' || !previewIdentity) && (
+                  <button
+                    className="button secondary"
+                    onClick={() => {
+                      setModal('export');
+                    }}
+                  >
+                    <ArrowDownToLine size={16} />
+                    <span>Export report</span>
+                  </button>
+                )}
                 <button className="button primary" onClick={() => openCampaign()}>
                   <Plus size={18} />
                   New campaign
@@ -731,87 +759,12 @@ export default function Dashboard() {
           )}
           {section === 'overview' && (
             <>
-              <section className="hero-card">
-                <div className="hero-content">
-                  <div className="hero-kicker">
-                    <Sparkles size={14} /> A LITTLE OUTREACH. A LASTING IMPACT.
-                  </div>
-                  <h2>
-                    Better health starts
-                    <br />
-                    with a conversation.
-                  </h2>
-                  <p>
-                    Bring your community closer to preventive care. <br />
-                    Create offers that matter, and reach customers who want to hear from you.
-                  </p>
-                  <button onClick={() => openCampaign()} className="button hero-button">
-                    Create your next campaign <ArrowRight size={17} />
-                  </button>
-                  <span className="hero-footnote">
-                    <ShieldCheck size={13} /> Consent-first messaging, always.
-                  </span>
-                </div>
-                <div className="hero-visual" aria-hidden="true">
-                  <div className="orbit orbit-one" />
-                  <div className="orbit orbit-two" />
-                  <div className="decor-plus p1">+</div>
-                  <div className="decor-plus p2">+</div>
-                  <div className="message-illustration">
-                    <div className="illustration-head">
-                      <div className="illustration-logo">
-                        <img src="/logo.svg" alt="" width="33" height="33" />
-                      </div>
-                      <div>
-                        <strong>Baunthiyal Path Lab</strong>
-                        <span>Your Health, Our Priority</span>
-                      </div>
-                      <MessageCircle size={18} />
-                    </div>
-                    <div className="illustration-body">
-                      <div className="illustration-tag">YOUR NEXT HEALTH CAMPAIGN</div>
-                      <strong>
-                        A healthier tomorrow,
-                        <br />
-                        starts with you.
-                      </strong>
-                      <div className="health-line">
-                        <Activity size={46} />
-                        <span>
-                          Thoughtful offers.
-                          <br />
-                          Personal connections.
-                        </span>
-                      </div>
-                      <div className="illustration-cta">
-                        Explore health packages <ArrowRight size={13} />
-                      </div>
-                      <div className="illustration-time">
-                        An example of care in every message <CheckCheck size={13} />
-                      </div>
-                    </div>
-                  </div>
-                  <div className="floating-pill">
-                    <span>
-                      <Check size={13} />
-                    </span>{' '}
-                    Permission. Connection. Care.
-                  </div>
-                </div>
-              </section>
-              <div className="section-heading">
-                <h2>Your outreach at a glance</h2>
-                <span>
-                  <span className="live-dot" />
-                  {ready ? 'Live records · all time' : 'Your workspace at a glance'}
-                </span>
-              </div>
               <div className="stats-grid">
                 <Metric
                   icon={Users}
                   label="Total customers"
                   value={displayCustomers(data.totalCustomers)}
-                  sub="Your growing community"
+                  sub="Saved contacts"
                 />
                 <Metric
                   icon={ShieldCheck}
@@ -831,11 +784,70 @@ export default function Dashboard() {
                   sub="Running & scheduled"
                 />
                 <Metric
-                  icon={Wallet}
-                  label="Campaign revenue"
-                  value={display(money(total.revenue))}
-                  sub="From recorded payments"
+                  icon={CalendarDays}
+                  label="Pending bookings"
+                  value={display(requests)}
+                  sub="Awaiting confirmation"
                 />
+              </div>
+              <div className="overview-lower">
+                <section className="panel activity-panel">
+                  <div className="panel-heading">
+                    <h2>Recent activity</h2>
+                    <Activity size={18} aria-hidden="true" />
+                  </div>
+                  {activity.length ? (
+                    <ul>
+                      {activity.map((item) => (
+                        <li key={item.key}>
+                          <button onClick={item.open}>
+                            <span className="activity-icon">
+                              <item.icon size={18} />
+                            </span>
+                            <span>
+                              <strong>{item.title}</strong>
+                              <small>
+                                {item.kind} · {dateLabel(item.at)}
+                              </small>
+                            </span>
+                            <ChevronRight size={15} />
+                          </button>
+                        </li>
+                      ))}
+                    </ul>
+                  ) : (
+                    <p className="activity-empty">
+                      Campaign updates and new booking requests will appear here.
+                    </p>
+                  )}
+                </section>
+                <div className="panel quick-panel">
+                  <div className="panel-heading">
+                    <h2>Quick actions</h2>
+                  </div>
+                  <QuickAction
+                    icon={Tag}
+                    title="Create a special offer"
+                    description="Set package pricing and offer dates."
+                    onClick={() => setModal('offer')}
+                  />
+                  <QuickAction
+                    icon={Users}
+                    title="Add a contact"
+                    description="Add customers with their consent."
+                    onClick={() => setModal('customer')}
+                  />
+                  <QuickAction
+                    icon={CalendarDays}
+                    title="Review booking requests"
+                    description={
+                      requests
+                        ? `${requests} requests need your attention.`
+                        : 'Check incoming appointment requests.'
+                    }
+                    onClick={() => navigate('bookings')}
+                  />
+                </div>
               </div>
               <div className="delivery-strip">
                 <MiniMetric icon={Send} title="Messages sent" value={display(total.sent)} />
@@ -851,69 +863,6 @@ export default function Dashboard() {
                       : '0%',
                   )}
                 />
-              </div>
-              <div className="overview-lower">
-                <div className="panel performance-panel">
-                  <div className="panel-heading">
-                    <div>
-                      <h2>Campaign performance</h2>
-                      <p>From delivered messages to confirmed bookings</p>
-                    </div>
-                    <button className="text-button" onClick={() => navigate('analytics')}>
-                      View analytics <ArrowRight size={14} />
-                    </button>
-                  </div>
-                  <div className="chart-legend">
-                    <span>
-                      <i className="teal" />
-                      Delivered
-                    </span>
-                    <span>
-                      <i className="blue" />
-                      Booking requests
-                    </span>
-                    <span>
-                      <i className="light" />
-                      Confirmed
-                    </span>
-                  </div>
-                  <PerformanceChart campaigns={data.campaigns} />
-                </div>
-                <div className="panel quick-panel">
-                  <div className="panel-heading">
-                    <h2>A healthy start</h2>
-                    <span className="badge muted">QUICK ACCESS</span>
-                  </div>
-                  <QuickAction
-                    icon={Tag}
-                    title="Create a special offer"
-                    description="A little care, a better value."
-                    onClick={() => setModal('offer')}
-                  />
-                  <QuickAction
-                    icon={Users}
-                    title="Grow your audience"
-                    description="Add customers with their consent."
-                    onClick={() => setModal('customer')}
-                  />
-                  <QuickAction
-                    icon={CalendarDays}
-                    title="Review booking requests"
-                    description={
-                      requests
-                        ? `${requests} requests need your attention.`
-                        : 'Your next patient visit starts here.'
-                    }
-                    onClick={() => navigate('bookings')}
-                  />
-                  <div className="quick-tip">
-                    <Sparkles size={17} />
-                    <p>
-                      <strong>A thoughtful reminder</strong>Clear offers and a personal greeting
-                      help build lasting trust.
-                    </p>
-                  </div>
-                </div>
               </div>
               <div className="panel campaigns-panel">
                 <div className="panel-heading">

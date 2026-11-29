@@ -1,6 +1,6 @@
 'use client';
 import { X, LoaderCircle } from 'lucide-react';
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useId, useState } from 'react';
 import { labClientAuth } from '@/lib/client-auth';
 export function Modal({
   title,
@@ -16,6 +16,8 @@ export function Modal({
   wide?: boolean;
 }) {
   const ref = useRef<HTMLDialogElement>(null);
+  const titleId = useId();
+  const [closing, setClosing] = useState(false);
   useEffect(() => {
     const el = ref.current;
     el?.showModal();
@@ -27,17 +29,25 @@ export function Modal({
     <dialog
       ref={ref}
       className={`modal ${wide ? 'wide' : ''}`}
-      onCancel={onClose}
+      aria-labelledby={titleId}
+      data-closing={closing || undefined}
+      onAnimationEnd={(event) => {
+        if (closing && event.target === event.currentTarget) onClose();
+      }}
+      onCancel={(event) => {
+        event.preventDefault();
+        setClosing(true);
+      }}
       onClick={(e) => {
-        if (e.target === e.currentTarget) onClose();
+        if (e.target === e.currentTarget) setClosing(true);
       }}
     >
       <div className="modal-head">
         <div>
-          <h2>{title}</h2>
+          <h2 id={titleId}>{title}</h2>
           {description && <p>{description}</p>}
         </div>
-        <button className="icon-button" onClick={onClose} aria-label="Close dialog">
+        <button className="icon-button" onClick={() => setClosing(true)} aria-label="Close dialog">
           <X size={21} />
         </button>
       </div>
