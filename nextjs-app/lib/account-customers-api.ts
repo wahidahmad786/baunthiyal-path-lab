@@ -130,6 +130,7 @@ export async function handleAccountCustomers(
       if (request.method !== 'POST') return json({ error: 'Method not allowed' }, 405);
       const schema = z
         .object({
+          source: z.literal('phone').optional(),
           contacts: z
             .array(customerInputSchema.pick({ name: true, phone: true }).strict())
             .min(1)
@@ -195,7 +196,11 @@ export async function handleAccountCustomers(
                             mapValue: {
                               fields: {
                                 status: string('not_asked'),
-                                source: string('CSV import'),
+                                source: string(
+                                  parsed.data.source === 'phone'
+                                    ? 'Phone contact import'
+                                    : 'CSV import',
+                                ),
                                 at: timestamp,
                                 eventId: string(''),
                               },

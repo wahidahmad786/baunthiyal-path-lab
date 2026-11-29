@@ -958,3 +958,9 @@
 }
 
 .contact.selected, .outbound .bubble { background-color: var(--teal-light); }
+:global(.android-workspace) .shell {
+  height: calc(100dvh - 84px - var(--app-nav-height));
+}
+@media (max-width: 760px) {
+  :global(.android-workspace) .shell { height: calc(100dvh - 68px - var(--app-nav-height)); }
+}

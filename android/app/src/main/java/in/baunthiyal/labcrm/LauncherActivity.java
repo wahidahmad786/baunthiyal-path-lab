@@ -37,7 +37,7 @@ public final class LauncherActivity extends Activity {
                 return;
             }
             try {
-                new TrustedWebActivityIntentBuilder(SITE.buildUpon().path("/").build())
+                new TrustedWebActivityIntentBuilder(SITE.buildUpon().path("/").appendQueryParameter("app", "android").build())
                     .setToolbarColor(Color.rgb(13, 40, 97)).build(session)
                     .launchTrustedWebActivity(LauncherActivity.this);
                 complete = true;
