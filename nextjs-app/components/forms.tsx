@@ -32,6 +32,12 @@ import { api, accountApi, Modal, Field, Notice, Submit, dateLabel } from './ui';
 import type { Configuration, State, TestRecord } from './dashboard';
 import type { SetupReport } from '@/lib/setup-types';
 import { CampaignBanner } from './campaign-banner';
+import {
+  campaignCsvMaxBytes,
+  campaignSelectionLimit,
+  matchCampaignCsv,
+  parseCampaignCsv,
+} from '@/lib/campaign-csv';
 const localDate = (offset = 0) => {
   const d = new Date(Date.now() + offset * 86400000);
   return new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
@@ -71,6 +77,10 @@ export function CampaignForm({
   onDone: (s?: string) => Promise<void>;
 }) {
   const [step, setStep] = useState(0);
+  const [csv, setCsv] = useState<ReturnType<typeof parseCampaignCsv> | null>(null);
+  const [csvError, setCsvError] = useState('');
+  const [csvLoading, setCsvLoading] = useState(false);
+  const csvRequest = useRef(0);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [templates, setTemplates] = useState<Template[]>([]);
@@ -137,6 +147,34 @@ export function CampaignForm({
   const offer = data.offers.find((o) => o.id === input.offerId);
   const template = templates.find((t) => t.id === input.templateId);
   const opted = data.customers.filter((c) => c.marketing.status === 'opted_in');
+  const csvMatches = csv ? matchCampaignCsv(csv, data.customers) : null;
+  const audienceChoices = csvMatches ? opted.filter((c) => csvMatches.ids.has(c.id)) : opted;
+  const selectedCustomers = new Set(input.audience.customerIds);
+  const allChoicesSelected =
+    audienceChoices.length > 0 && audienceChoices.every((c) => selectedCustomers.has(c.id));
+  const clearCsv = () => {
+    csvRequest.current++;
+    setCsv(null);
+    setCsvError('');
+    setCsvLoading(false);
+  };
+  async function uploadAudienceCsv(file: File) {
+    clearCsv();
+    const request = csvRequest.current;
+    audience({ customerIds: [] });
+    setCsvLoading(true);
+    try {
+      if (!file.name.toLowerCase().endsWith('.csv') || file.size > campaignCsvMaxBytes)
+        throw new Error('Choose a CSV file no larger than 1 MB.');
+      const parsed = parseCampaignCsv(await file.text());
+      if (request === csvRequest.current) setCsv(parsed);
+    } catch (e) {
+      if (request === csvRequest.current)
+        setCsvError(e instanceof Error ? e.message : 'Could not read the CSV.');
+    } finally {
+      if (request === csvRequest.current) setCsvLoading(false);
+    }
+  }
   const loadTemplates = useCallback(async () => {
     if (!accountWhatsApp && (!ready || !config?.whatsapp)) return;
     const request = ++templateRequest.current;
@@ -424,9 +462,13 @@ export function CampaignForm({
             <Field label="Target audience">
               <select
                 value={input.audience.type}
-                onChange={(e) =>
-                  audience({ type: e.target.value as CampaignInput['audience']['type'] })
-                }
+                onChange={(e) => {
+                  clearCsv();
+                  audience({
+                    type: e.target.value as CampaignInput['audience']['type'],
+                    customerIds: [],
+                  });
+                }}
               >
                 <option value="all">All marketing-opted-in customers</option>
                 <option value="existing">Existing customers with a visit</option>
@@ -489,48 +531,113 @@ export function CampaignForm({
             )}
             {input.audience.type === 'manual' && (
               <>
+                <Field
+                  label="Upload audience CSV"
+                  hint="Use a Phone column. This matches existing customers in this workspace. It does not create contacts or grant marketing consent."
+                >
+                  <input
+                    type="file"
+                    accept=".csv,text/csv"
+                    onChange={(e) => {
+                      const file = e.target.files?.[0];
+                      e.target.value = '';
+                      if (file) void uploadAudienceCsv(file);
+                    }}
+                  />
+                </Field>
+                {csvLoading && <p role="status">Reading CSV…</p>}
+                {csvError && (
+                  <Notice error>
+                    {csvError}{' '}
+                    <button type="button" className="text-button" onClick={clearCsv}>
+                      Clear upload
+                    </button>
+                  </Notice>
+                )}
+                {csvMatches && csv && (
+                  <div className="section-heading">
+                    <p role="status">
+                      {csvMatches.ids.size} eligible · {csvMatches.unmatched} not found in workspace
+                      · {csvMatches.ineligible} without consent or ambiguous · {csv.invalid} invalid
+                      · {csv.duplicate} duplicates in file
+                    </p>
+                    <button
+                      type="button"
+                      className="text-button"
+                      onClick={() => {
+                        clearCsv();
+                        audience({ customerIds: [] });
+                      }}
+                    >
+                      Clear CSV filter
+                    </button>
+                  </div>
+                )}
+                {audienceChoices.length > campaignSelectionLimit && (
+                  <Notice>
+                    Select up to 1,000 customers per campaign. Use a smaller CSV or select contacts
+                    individually.
+                  </Notice>
+                )}
                 <div className="section-heading">
-                  <strong>Select opted-in customers</strong>
+                  <strong>
+                    Select opted-in customers ({input.audience.customerIds.length} selected)
+                  </strong>
                   <button
+                    type="button"
                     className="text-button"
+                    disabled={
+                      csvLoading ||
+                      !!csvError ||
+                      !audienceChoices.length ||
+                      (!allChoicesSelected && audienceChoices.length > campaignSelectionLimit)
+                    }
                     onClick={() =>
                       audience({
-                        customerIds:
-                          input.audience.customerIds.length === opted.length
-                            ? []
-                            : opted.map((c) => c.id),
+                        customerIds: allChoicesSelected ? [] : audienceChoices.map((c) => c.id),
                       })
                     }
                   >
-                    {input.audience.customerIds.length === opted.length && opted.length
+                    {allChoicesSelected
                       ? 'Clear selection'
-                      : 'Select all eligible customers'}
+                      : csvMatches
+                        ? 'Select all eligible from CSV'
+                        : 'Select all eligible customers'}
                   </button>
                 </div>
                 <div className="checkbox-list">
-                  {opted.length ? (
-                    opted.map((c) => (
-                      <label className="check-label" key={c.id}>
-                        <input
-                          type="checkbox"
-                          checked={input.audience.customerIds.includes(c.id)}
-                          onChange={(e) =>
-                            audience({
-                              customerIds: e.target.checked
-                                ? [...input.audience.customerIds, c.id]
-                                : input.audience.customerIds.filter((id) => id !== c.id),
-                            })
-                          }
-                        />
-                        <span>
-                          {c.name}
-                          <small>+{c.phone}</small>
-                        </span>
-                      </label>
-                    ))
-                  ) : (
-                    <p className="muted-text">No opted-in customers are loaded.</p>
-                  )}
+                  {!csvLoading && !csvError && audienceChoices.length
+                    ? audienceChoices.map((c) => (
+                        <label className="check-label" key={c.id}>
+                          <input
+                            type="checkbox"
+                            checked={selectedCustomers.has(c.id)}
+                            disabled={
+                              !selectedCustomers.has(c.id) &&
+                              selectedCustomers.size >= campaignSelectionLimit
+                            }
+                            onChange={(e) =>
+                              audience({
+                                customerIds: e.target.checked
+                                  ? [...input.audience.customerIds, c.id]
+                                  : input.audience.customerIds.filter((id) => id !== c.id),
+                              })
+                            }
+                          />
+                          <span>
+                            {c.name}
+                            <small>+{c.phone}</small>
+                          </span>
+                        </label>
+                      ))
+                    : !csvLoading &&
+                      !csvError && (
+                        <p className="muted-text">
+                          {csvMatches
+                            ? 'No eligible numbers from this CSV.'
+                            : 'No opted-in customers are loaded.'}
+                        </p>
+                      )}
                 </div>
               </>
             )}
