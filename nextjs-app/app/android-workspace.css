@@ -1,0 +1,86 @@
+.android-workspace {
+  --app-nav-height: calc(66px + env(safe-area-inset-bottom, 0px));
+}
+.android-workspace .main-shell {
+  width: 100%;
+  margin-left: 0;
+  padding-bottom: var(--app-nav-height);
+}
+.android-workspace .sidebar {
+  transform: translateX(-100%);
+  visibility: hidden;
+}
+.android-workspace .sidebar.open {
+  transform: translateX(0);
+  visibility: visible;
+}
+.android-workspace .sidebar-overlay {
+  display: block;
+  position: fixed;
+  inset: 0;
+  z-index: 25;
+  background: #102b526b;
+}
+.android-workspace .mobile-menu,
+.android-workspace .breadcrumb > svg,
+.android-workspace .footer {
+  display: none;
+}
+.android-workspace .topbar {
+  height: 56px;
+}
+.android-workspace .breadcrumb strong {
+  font-size: 15px;
+  color: var(--navy);
+}
+.android-workspace .breadcrumb > span {
+  display: none;
+}
+.app-tabbar {
+  position: fixed;
+  z-index: 20;
+  inset: auto 0 0;
+  display: flex;
+  height: var(--app-nav-height);
+  padding: 4px 4px calc(4px + env(safe-area-inset-bottom, 0px));
+  background: #fff;
+  border-top: 1px solid var(--line);
+}
+.app-tabbar button {
+  flex: 1;
+  min-width: 0;
+  display: grid;
+  place-content: center;
+  justify-items: center;
+  gap: 4px;
+  border-radius: 12px;
+  font-size: 11px;
+  font-weight: 650;
+  color: var(--muted);
+  background: transparent;
+}
+.app-tabbar button[aria-current] {
+  background: var(--teal-light);
+  color: var(--teal-dark);
+}
+.android-workspace .toast {
+  bottom: calc(var(--app-nav-height) + 10px);
+}
+.android-workspace .phone-import {
+  display: grid;
+  gap: 12px;
+  margin-bottom: 16px;
+  padding: 18px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: white;
+}
+.phone-import h2 {
+  color: var(--navy);
+  font-size: 19px;
+}
+.phone-import p {
+  color: var(--muted);
+  line-height: 1.5;
+  margin-top: 5px;
+}

@@ -81,6 +81,15 @@ const OfferForm = dynamic(() => import('./forms').then((m) => m.OfferForm), {
 const CustomerForm = dynamic(() => import('./forms').then((m) => m.CustomerForm), {
   loading: SectionLoading,
 });
+const AndroidPhoneContacts = dynamic(() => import('./android-phone-contacts'), {
+  loading: SectionLoading,
+});
+const appTabs = [
+  { id: 'overview', label: 'Home', icon: LayoutDashboard },
+  { id: 'inbox', label: 'Inbox', icon: MessageCircle },
+  { id: 'audience', label: 'Contacts', icon: Users },
+  { id: 'campaigns', label: 'Campaigns', icon: Send },
+];
 const CustomerImport = dynamic(() => import('./customer-import'), { loading: SectionLoading });
 const CatalogForm = dynamic(() => import('./forms').then((m) => m.CatalogForm), {
   loading: SectionLoading,
@@ -168,6 +177,19 @@ const titles: Record<string, string> = {
   team: 'Team & quick replies',
 };
 export default function Dashboard() {
+  const [androidApp, setAndroidApp] = useState(false);
+  useEffect(() => {
+    const fromApp = document.referrer.replace(/\/$/, '') === 'android-app://in.baunthiyal.labcrm';
+    const launched =
+      new URLSearchParams(location.search).get('app') === 'android' &&
+      /Android/i.test(navigator.userAgent);
+    try {
+      if (fromApp || launched) sessionStorage.setItem('bplAndroid', '1');
+      setAndroidApp(fromApp || launched || sessionStorage.getItem('bplAndroid') === '1');
+    } catch {
+      setAndroidApp(fromApp || launched);
+    }
+  }, []);
   const [section, setSection] = useState('overview');
   useEffect(() => {
     const destination = new URLSearchParams(window.location.search).get('section');
@@ -464,11 +486,29 @@ export default function Dashboard() {
     }
   }
   function navigate(id: string) {
+    if (androidApp && section !== id) {
+      window.history.replaceState({ ...history.state, labTab: section }, '');
+      window.history.pushState({ ...history.state, labTab: id }, '');
+    }
     setSection(id);
+    if (androidApp) window.scrollTo(0, 0);
     setQuery('');
     setStatus('all');
     if (mobile) closeMenu();
   }
+  useEffect(() => {
+    if (!androidApp) return;
+    function restoreTab(event: PopStateEvent) {
+      const tab = event.state?.labTab;
+      setSection(typeof tab === 'string' && titles[tab] ? tab : 'overview');
+      setQuery('');
+      setStatus('all');
+      setMobile(false);
+      window.scrollTo(0, 0);
+    }
+    window.addEventListener('popstate', restoreTab);
+    return () => window.removeEventListener('popstate', restoreTab);
+  }, [androidApp]);
   const total = data.campaigns.reduce(
     (v, c) => ({
       sent: v.sent + c.sent,
@@ -546,7 +586,7 @@ export default function Dashboard() {
     );
   if (!ready && !previewIdentity) return <PublicHome />;
   return (
-    <div className="app-shell">
+    <div className={androidApp ? 'app-shell android-workspace' : 'app-shell'}>
       <aside
         className={`sidebar ${mobile ? 'open' : ''}`}
         id="workspace-sidebar"
@@ -651,7 +691,7 @@ export default function Dashboard() {
             <button
               className="icon-button mobile-menu"
               onClick={() => setMobile(true)}
-              ref={menuTrigger}
+              ref={androidApp ? undefined : menuTrigger}
               aria-label="Open navigation"
               aria-controls="workspace-sidebar"
               aria-expanded={mobile}
@@ -1008,6 +1048,12 @@ export default function Dashboard() {
           )}
           {section === 'audience' && (
             <>
+              {androidApp && customerReady && (
+                <AndroidPhoneContacts
+                  accountMode={accountMode}
+                  refresh={accountMode ? loadCustomers : load}
+                />
+              )}
               {customerError && (
                 <Notice error>
                   {customerError}{' '}
@@ -1395,6 +1441,33 @@ export default function Dashboard() {
           </footer>
         </main>
       </div>
+      {androidApp && (
+        <nav className="app-tabbar" aria-label="App tabs" inert={mobile}>
+          {appTabs
+            .filter((tab) => tab.id !== 'inbox' || previewIdentity)
+            .map((tab) => (
+              <button
+                key={tab.id}
+                onClick={() => navigate(tab.id)}
+                aria-current={section === tab.id ? 'page' : undefined}
+              >
+                <tab.icon size={21} aria-hidden="true" />
+                <span>{tab.label}</span>
+              </button>
+            ))}
+          <button
+            ref={menuTrigger}
+            onClick={() => setMobile(true)}
+            aria-label="More sections"
+            aria-controls="workspace-sidebar"
+            aria-expanded={mobile}
+            aria-current={!appTabs.some((tab) => tab.id === section) ? 'page' : undefined}
+          >
+            <Menu size={21} />
+            <span>More</span>
+          </button>
+        </nav>
+      )}
       {toast && (
         <div className="toast" role="status">
           <Check size={18} />
