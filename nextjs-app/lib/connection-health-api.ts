@@ -75,7 +75,8 @@ async function currentHealth(store: ChatStore, force: boolean): Promise<Connecti
       alerts: [],
     };
   }
-  const connection = await readChatConnection(store);
+  const connection =
+    binding?.data.qrDisconnected && !binding.data.mode ? null : await readChatConnection(store);
   const fingerprint = connection
     ? await chatHash(
         [

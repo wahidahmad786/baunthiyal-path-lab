@@ -12,7 +12,14 @@ import { HttpsProxyAgent } from 'https-proxy-agent';
 import { ChatError, ChatStore } from './account-chat-api';
 import { getServiceAccessToken } from './google-service-account';
 import { PersonalAuthStore } from './personal-auth';
-import { lockProvider, providerDocument, reserveProvider } from './whatsapp-provider';
+import {
+  clearProviderChoice,
+  lockProvider,
+  providerDocument,
+  providerPath,
+  reserveProvider,
+  unchangedDocument,
+} from './whatsapp-provider';
 import { describePersonalAttachment } from './personal-image';
 import { personalPhone, recordPersonalMessage, recordPersonalReceipt } from './personal-events';
 import type { ChatEnvironment } from './chat-types';
@@ -69,7 +76,8 @@ const runtime = (globalRuntime.bplPersonalRuntime ||= {
   closing: false,
 });
 const statusPath = 'personalStatus/current',
-  leasePath = 'personalStatus/lease';
+  leasePath = 'personalStatus/lease',
+  authPath = 'personalStatus/auth';
 const now = () => new Date().toISOString();
 const logger = pino({ level: 'silent' }); // Never log pairing secrets, Signal keys or message bodies.
 export function personalServiceStore(
@@ -149,20 +157,38 @@ async function assertLease(session: Session) {
     );
   return lease;
 }
+// A healthy socket may renew its lease during a write. Retry only CAS conflicts;
+// a revoked lease still fails assertLease and cannot recreate the old session.
+async function retryLeaseConflict<T>(write: () => Promise<T>) {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await write();
+    } catch (e) {
+      if (!(e instanceof ChatError && e.code === 'CONFLICT' && attempt === 0)) throw e;
+    }
+  }
+}
+function writeSessionAuth(session: Session, values: Record<string, unknown>) {
+  return retryLeaseConflict(() =>
+    session.auth.write(values, async () => unchangedDocument(await assertLease(session))),
+  );
+}
 async function persistStatus(session: Session) {
-  await assertLease(session);
-  await session.store.commit([
-    session.store.write(
-      statusPath,
-      {
-        status: session.state.status,
-        phone: session.state.phone,
-        message: session.state.message,
-        updatedAt: now(),
-      },
-      undefined,
-    ),
-  ]);
+  await retryLeaseConflict(async () =>
+    session.store.commit([
+      unchangedDocument(await assertLease(session)),
+      session.store.write(
+        statusPath,
+        {
+          status: session.state.status,
+          phone: session.state.phone,
+          message: session.state.message,
+          updatedAt: now(),
+        },
+        undefined,
+      ),
+    ]),
+  );
 }
 function stop(session: Session) {
   session.stopped = true;
@@ -213,8 +239,7 @@ async function connectSocket(session: Session) {
             for (const [id, value] of Object.entries(keys || {}))
               values[`key:${type}:${id}`] = value;
           enqueueAuth(session, async () => {
-            await assertLease(session);
-            await auth.write(values);
+            await writeSessionAuth(session, values);
           });
           await session.authQueue;
           if (session.stopped) throw new Error('Session storage unavailable');
@@ -236,8 +261,7 @@ async function connectSocket(session: Session) {
   socket.ev.on('creds.update', (update) => {
     Object.assign(session.creds, update);
     enqueueAuth(session, async () => {
-      await assertLease(session);
-      await auth.write({ creds: session.creds });
+      await writeSessionAuth(session, { creds: session.creds });
     });
   });
   socket.ev.on('connection.update', (update) => {
@@ -267,7 +291,9 @@ async function connectSocket(session: Session) {
           await socket.logout();
           throw new Error('Different number cannot replace this account');
         }
-        await lockProvider(session.store, 'personal', `+${phone}`);
+        await retryLeaseConflict(async () =>
+          lockProvider(session.store, 'personal', `+${phone}`, await assertLease(session)),
+        );
         session.registered = true;
         session.failures = 0;
         clearTimeout(session.expiry);
@@ -276,7 +302,7 @@ async function connectSocket(session: Session) {
           phone: `+${phone}`,
           qr: null,
           pairingCode: null,
-          message: 'Your WhatsApp is connected. This Google account keeps this connection method.',
+          message: 'Your WhatsApp is connected to this Google account.',
         };
       }
       if (update.connection === 'close') {
@@ -532,7 +558,7 @@ async function connectSocket(session: Session) {
 }
 export async function startPersonal(
   store: ChatStore,
-  options: { phone?: string; relink?: boolean } = {},
+  options: { phone?: string; relink?: boolean; restoreOnly?: boolean } = {},
 ) {
   if (runtime.closing) throw new ChatError(503, 'Server is restarting. Try again shortly.');
   const current = runtime.sessions.get(store.uid);
@@ -564,15 +590,22 @@ export async function startPersonal(
         503,
         'This server has reached its linked WhatsApp capacity. Try again later.',
       );
-    const binding = await reserveProvider(store, 'personal');
-    const lease = await store.read(leasePath);
+    const binding = options.restoreOnly
+      ? await store.read(providerPath)
+      : await reserveProvider(store, 'personal');
+    if (binding?.data.mode !== 'personal' || (options.restoreOnly && !binding.data.locked))
+      throw new ChatError(409, 'This linked WhatsApp connection is no longer selected.');
+    const [lease, authConfig] = await Promise.all([store.read(leasePath), store.read(authPath)]);
     if (lease && Date.parse(lease.data.expiresAt) > Date.now())
       throw new ChatError(
         409,
         'Your saved WhatsApp session is reconnecting on another server. Try again in one minute.',
       );
     const leaseId = `${runtime.instance}:${randomUUID()}`;
+    const generation = options.relink || !authConfig ? randomUUID() : authConfig.data.generation;
     await store.commit([
+      unchangedDocument(binding),
+      ...(options.relink || !authConfig ? [store.write(authPath, { generation }, authConfig)] : []),
       store.write(
         leasePath,
         { holder: leaseId, expiresAt: new Date(Date.now() + 60000).toISOString() },
@@ -580,10 +613,6 @@ export async function startPersonal(
       ),
     ]);
     const b = await import('@whiskeysockets/baileys');
-    const authConfig = await store.read('personalStatus/auth');
-    const generation = options.relink || !authConfig ? randomUUID() : authConfig.data.generation;
-    if (options.relink || !authConfig)
-      await store.commit([store.write('personalStatus/auth', { generation }, authConfig)]);
     const auth = new PersonalAuthStore(
       store,
       (v) => JSON.stringify(v, b.BufferJSON.replacer),
@@ -619,9 +648,10 @@ export async function startPersonal(
       throw new ChatError(503, 'Linked WhatsApp capacity has been reached. Try again later.');
     runtime.sessions.set(store.uid, session);
     try {
-      await auth.write({ creds });
+      await writeSessionAuth(session, { creds });
       if (options.relink)
         await store.commit([
+          unchangedDocument(await assertLease(session)),
           store.write(
             historyStatusPath,
             {
@@ -687,7 +717,11 @@ export async function personalStatus(store: ChatStore, restore = true): Promise<
   ) {
     try {
       return {
-        ...(await startPersonal(personalServiceStore(store.env, store.uid, store.send))).state,
+        ...(
+          await startPersonal(personalServiceStore(store.env, store.uid, store.send), {
+            restoreOnly: true,
+          })
+        ).state,
       };
     } catch (e) {
       if (!(e instanceof ChatError && [409, 503].includes(e.status))) throw e;
@@ -725,13 +759,53 @@ export async function cancelPersonal(store: ChatStore) {
     throw new ChatError(409, 'This connection is already linked.');
   if (!latest) return;
   // CAS protects a simultaneous successful QR scan or Meta connection.
+  await store.commit([clearProviderChoice(store, latest), store.remove(statusPath)]);
+}
+/** Free the provider choice without deleting workspace conversations or customer records. */
+export async function disconnectPersonal(store: ChatStore) {
+  const binding = await store.read(providerPath);
+  if (binding?.data.mode !== 'personal')
+    throw new ChatError(409, 'There is no linked WhatsApp to disconnect.');
+  const [lease, authConfig] = await Promise.all([store.read(leasePath), store.read(authPath)]);
+  const generation =
+    typeof authConfig?.data.generation === 'string' ? authConfig.data.generation : '';
+  const auth = new PersonalAuthStore(store, JSON.stringify, JSON.parse, generation);
+  const session = runtime.sessions.get(store.uid);
+  const registryDoc = `projects/${store.env.projectId}/databases/(default)/documents/bpl_personalConnections/${store.uid}`;
   await store.commit([
-    {
-      delete: latest.name,
-      currentDocument: { updateTime: latest.updateTime },
-    },
+    clearProviderChoice(store, binding, true),
+    ...(lease
+      ? [{ delete: lease.name, currentDocument: { updateTime: lease.updateTime } }]
+      : [{ verify: store.remove(leasePath).delete, currentDocument: { exists: false } }]),
+    store.remove(authPath),
+    store.remove(await auth.path('creds')),
     store.remove(statusPath),
+    store.remove(historyStatusPath),
+    { delete: registryDoc },
   ]);
+  // The portal cannot use or restore this session after the commit, even when the
+  // remote device cannot be reached to confirm removal from the phone.
+  if (session) {
+    const socket = lease?.data.holder === session.leaseId ? session.socket : undefined;
+    if (socket) session.socket = undefined;
+    stop(session);
+    if (socket) {
+      let timeout: NodeJS.Timeout | undefined;
+      try {
+        await Promise.race([
+          socket.logout(),
+          new Promise<void>((resolve) => {
+            timeout = setTimeout(resolve, 3500);
+          }),
+        ]);
+      } catch {
+        // Only the phone can confirm whether the old device is still listed.
+      } finally {
+        clearTimeout(timeout);
+        socket.end(undefined);
+      }
+    }
+  }
 }
 export async function sendPersonal(
   store: ChatStore,
@@ -800,7 +874,7 @@ export async function restorePersonalSessions(env: ChatEnvironment) {
       const status = await owner.read(statusPath);
       if (status?.data.status === 'relink_required') continue;
       try {
-        await startPersonal(owner);
+        await startPersonal(owner, { restoreOnly: true });
       } catch {
         /* Expiring ownership/capacity: retry next pass. */
       }

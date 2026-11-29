@@ -56,7 +56,7 @@ export class PersonalAuthStore {
         )
       : null;
   }
-  async write(values: Record<string, unknown>) {
+  async write(values: Record<string, unknown>, guard?: () => Promise<unknown>) {
     const writes = [];
     for (const [slot, value] of Object.entries(values)) {
       const path = await this.path(slot);
@@ -76,6 +76,6 @@ export class PersonalAuthStore {
       );
     }
     for (let at = 0; at < writes.length; at += 400)
-      await this.store.commit(writes.slice(at, at + 400));
+      await this.store.commit([...(guard ? [await guard()] : []), ...writes.slice(at, at + 400)]);
   }
 }

@@ -1,6 +1,32 @@
-import { ChatError, ChatStore, readChatConnection } from './account-chat-api';
+import { ChatError, ChatStore, readChatConnection, type ChatDocument } from './account-chat-api';
 export type WhatsAppProvider = 'meta' | 'personal';
+export function unchangedDocument(doc: ChatDocument) {
+  return { verify: doc.name, currentDocument: { updateTime: doc.updateTime } };
+}
 export const providerPath = 'whatsappProvider/current';
+// Keep an explicit empty choice after QR unlink so legacy Meta credential migration
+// does not silently select a provider before the owner chooses one.
+export function clearProviderChoice(
+  store: ChatStore,
+  doc: ChatDocument,
+  afterQrDisconnect = false,
+) {
+  if (afterQrDisconnect || doc.data.qrDisconnected === true)
+    return store.write(
+      providerPath,
+      {
+        ownerId: store.uid,
+        mode: null,
+        locked: false,
+        phone: null,
+        connectedAt: null,
+        qrDisconnected: true,
+        updatedAt: new Date().toISOString(),
+      },
+      doc,
+    );
+  return { delete: doc.name, currentDocument: { updateTime: doc.updateTime } };
+}
 export async function providerDocument(store: ChatStore) {
   let doc = await store.read(providerPath);
   if (!doc) {
@@ -32,13 +58,13 @@ export async function providerDocument(store: ChatStore) {
 /** Reserves the choice atomically before starting either external onboarding flow. */
 export async function reserveProvider(store: ChatStore, mode: WhatsAppProvider) {
   const old = await providerDocument(store);
-  if (old && old.data.mode !== mode)
+  if (old?.data.mode && old.data.mode !== mode)
     throw new ChatError(
       409,
       `This Google account already uses ${old.data.mode === 'meta' ? 'Meta Business API' : 'linked personal WhatsApp'}. Continue with that connection.`,
       'WHATSAPP_PROVIDER_LOCKED',
     );
-  if (!old)
+  if (!old?.data.mode)
     await store.commit([
       store.write(
         providerPath,
@@ -48,15 +74,23 @@ export async function reserveProvider(store: ChatStore, mode: WhatsAppProvider) 
           locked: false,
           phone: null,
           connectedAt: null,
+          ...(old?.data.qrDisconnected === true ? { qrDisconnected: true } : {}),
           updatedAt: new Date().toISOString(),
         },
-        null,
+        old,
       ),
     ]);
   return (await store.read(providerPath))!;
 }
-export async function lockProvider(store: ChatStore, mode: WhatsAppProvider, phone: string) {
-  const old = await reserveProvider(store, mode);
+export async function lockProvider(
+  store: ChatStore,
+  mode: WhatsAppProvider,
+  phone: string,
+  lease?: ChatDocument,
+) {
+  const old = lease ? await store.read(providerPath) : await reserveProvider(store, mode);
+  if (!old || old.data.mode !== mode)
+    throw new ChatError(409, 'This WhatsApp connection is no longer selected.');
   const registryWrites = [];
   if (mode === 'personal') {
     const registry = store.write(
@@ -68,6 +102,7 @@ export async function lockProvider(store: ChatStore, mode: WhatsAppProvider, pho
     registryWrites.push(registry);
   }
   await store.commit([
+    ...(lease ? [unchangedDocument(lease)] : []),
     ...registryWrites,
     store.write(
       providerPath,

@@ -1,9 +1,10 @@
 import { z } from 'zod';
 import { ChatError, ChatStore, chatJson, readChatBody, verifyUser } from './account-chat-api';
 import { allowedRequestOrigin } from './request-origin';
-import { providerDocument, reserveProvider } from './whatsapp-provider';
+import { clearProviderChoice, providerDocument, reserveProvider } from './whatsapp-provider';
 import {
   cancelPersonal,
+  disconnectPersonal,
   personalServiceStore,
   personalStatus,
   startPersonal,
@@ -12,6 +13,7 @@ import type { ChatEnvironment } from './chat-types';
 const inputSchema = z.discriminatedUnion('action', [
   z.object({ action: z.literal('select-meta') }).strict(),
   z.object({ action: z.literal('cancel') }).strict(),
+  z.object({ action: z.literal('disconnect-personal') }).strict(),
   z
     .object({
       action: z.literal('connect-personal'),
@@ -46,6 +48,7 @@ export async function handleWhatsAppProvider(
           'Choose a connection method and acknowledge the linked-device terms. Include a country code for phone pairing.',
         );
       const input = parsed.data;
+      if (input.action === 'disconnect-personal') await disconnectPersonal(store);
       if (input.action === 'select-meta') await reserveProvider(store, 'meta');
       if (input.action === 'connect-personal') {
         const previous = await providerDocument(store);
@@ -63,13 +66,10 @@ export async function handleWhatsAppProvider(
         if (previous?.data.locked)
           throw new ChatError(
             409,
-            'This account already has a connected WhatsApp. Its connection method is fixed.',
+            'This connection is already active. For a linked phone, use Disconnect QR WhatsApp.',
           );
         if (previous?.data.mode === 'personal') await cancelPersonal(store);
-        else if (previous)
-          await store.commit([
-            { delete: previous.name, currentDocument: { updateTime: previous.updateTime } },
-          ]);
+        else if (previous?.data.mode) await store.commit([clearProviderChoice(store, previous)]);
       }
     }
     const doc = await providerDocument(store);

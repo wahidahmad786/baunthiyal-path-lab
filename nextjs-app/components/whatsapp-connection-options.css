@@ -238,3 +238,21 @@
 .wa-new-chat-form input {
   font-size: 16px;
 }
+
+.wa-disconnect {
+  margin-top: 24px;
+  padding-top: 18px;
+  border-top: 1px solid #e3ece9;
+}
+.wa-disconnect p {
+  margin: 0 0 12px;
+}
+.wa-disconnect-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+.wa-disconnect .wa-disconnect-button {
+  color: #a32d29;
+  border-color: #e7c5c2;
+}

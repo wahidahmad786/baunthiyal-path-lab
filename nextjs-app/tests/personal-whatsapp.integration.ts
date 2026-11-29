@@ -12,6 +12,7 @@ import { deleteApp } from 'firebase-admin/app';
 import { auth, adminApp, db } from '../lib/server/firebase';
 import { ChatStore, chatHash, handleAccountChat } from '../lib/account-chat-api';
 import { handleWhatsAppProvider } from '../lib/whatsapp-provider-api';
+import { startPersonal } from '../lib/personal-whatsapp';
 import { reserveProvider, lockProvider, providerDocument } from '../lib/whatsapp-provider';
 import { PersonalAuthStore } from '../lib/personal-auth';
 import { recordPersonalMessage, recordPersonalReceipt } from '../lib/personal-events';
@@ -104,7 +105,7 @@ after(async () => {
   (globalThis as any).bplPersonalRuntime?.sessions.delete(owner);
   await deleteApp(adminApp());
 });
-test('Google accounts get separate choices; a connected choice is immutable through server APIs', async () => {
+test('Google accounts get separate choices; active connections block direct provider changes', async () => {
   assert.equal(
     (await (await handleWhatsAppProvider(req('whatsapp/provider'), env, transport)).json()).mode,
     null,
@@ -575,4 +576,144 @@ test('long phone histories stay within private snapshot limits and report clippi
   assert.ok(saved.messages.length < 500);
   assert.ok(Buffer.byteLength(JSON.stringify(saved.messages)) <= 520000);
   assert.equal(saved.messages.at(-1)?.personalId, 'long-509');
+});
+
+test('an owner can disconnect QR, retire the session and then select Meta without deleting workspace data', async () => {
+  const session = (globalThis as any).bplPersonalRuntime.sessions.get(owner);
+  let logouts = 0,
+    closes = 0;
+  session.socket.logout = async () => {
+    logouts++;
+  };
+  session.socket.end = () => {
+    closes++;
+  };
+  const generation = 'disconnect-test';
+  await root().collection('personalStatus').doc('auth').set({ generation });
+  const authStore = new PersonalAuthStore(store, JSON.stringify, JSON.parse, generation);
+  const leaseBeforeWrite = (await store.read('personalStatus/lease'))!;
+  await authStore.write({ creds: { registered: true } }, async () => ({
+    verify: leaseBeforeWrite.name,
+    currentDocument: { updateTime: leaseBeforeWrite.updateTime },
+  }));
+  const oldLease = (await store.read('personalStatus/lease'))!;
+  const disconnect = { action: 'disconnect-personal' };
+  const otherAttempt = await handleWhatsAppProvider(
+    req('whatsapp/provider?workspace=' + owner, disconnect, other),
+    env,
+    transport,
+  );
+  assert.equal(otherAttempt.status, 409);
+  assert.equal(logouts, 0);
+  const wrongOrigin = req('whatsapp/provider', disconnect);
+  wrongOrigin.headers.set('Origin', 'https://other.example.test');
+  assert.equal((await handleWhatsAppProvider(wrongOrigin, env, transport)).status, 403);
+  const response = await handleWhatsAppProvider(
+    req('whatsapp/provider', disconnect),
+    env,
+    transport,
+  );
+  assert.equal(response.status, 200, await response.clone().text());
+  assert.deepEqual(await response.json(), {
+    mode: null,
+    locked: false,
+    phone: null,
+    connectedAt: null,
+    personal: null,
+  });
+  assert.equal(logouts, 1);
+  assert.equal(closes, 1);
+  assert.ok(session.stopped);
+  assert.equal((await db().doc(`bpl_personalConnections/${owner}`).get()).exists, false);
+  assert.equal(await store.read('personalStatus/auth'), null);
+  assert.equal(await store.read('personalStatus/lease'), null);
+  assert.equal(await authStore.read('creds'), null);
+  assert.ok((await root().collection('conversations').doc(id).get()).exists);
+  assert.ok((await root().collection('customers').doc(id).get()).exists);
+  assert.equal((await providerDocument(store))?.data.mode, null);
+  await assert.rejects(startPersonal(store, { restoreOnly: true }), /no longer selected/);
+  await assert.rejects(
+    store.commit([
+      { verify: oldLease.name, currentDocument: { updateTime: oldLease.updateTime } },
+      store.write('personalStatus/current', { status: 'connected' }, undefined),
+    ]),
+    (error: any) => error.status === 409,
+  );
+  const meta = await handleWhatsAppProvider(
+    req('whatsapp/provider', { action: 'select-meta' }),
+    env,
+    transport,
+  );
+  assert.equal(meta.status, 200, await meta.clone().text());
+  assert.equal((await meta.json()).mode, 'meta');
+  assert.equal(
+    (await handleWhatsAppProvider(req('whatsapp/provider', disconnect), env, transport)).status,
+    409,
+  );
+  assert.equal((await providerDocument(store))?.data.mode, 'meta');
+});
+
+test('a locked QR session can be disconnected even if the phone is offline with no active lease', async () => {
+  const offlineStore = await ChatStore.open(env, other, transport, tokens[other], true);
+  await lockProvider(offlineStore, 'personal', '+916395951792');
+  await root(other).collection('personalStatus').doc('current').set({ status: 'relink_required' });
+  const response = await handleWhatsAppProvider(
+    req('whatsapp/provider', { action: 'disconnect-personal' }, other),
+    env,
+    transport,
+  );
+  assert.equal(response.status, 200, await response.clone().text());
+  assert.equal((await response.json()).mode, null);
+});
+
+test('old verified Meta credentials do not skip the chooser on QR disconnect or after going back', async () => {
+  const uid = race;
+  const fixture = await ChatStore.open(env, uid, transport, tokens[uid], true);
+  await root(uid).collection('whatsappProvider').doc('current').delete();
+  await lockProvider(fixture, 'personal', '+916395951793');
+  await db()
+    .doc(`bpl_whatsappConnections/${uid}`)
+    .set(
+      await encryptConnection(
+        {
+          phone: '+919876543210',
+          phoneNumberId: '12345678',
+          businessAccountId: '87654321',
+          appId: '55555555',
+          accessToken: 'test-only-access-token',
+          appSecret: 'test-only-app-secret',
+          verifyToken: '',
+          verifiedAt: new Date().toISOString(),
+          verifiedName: 'Test',
+        },
+        uid,
+        env.encryptionKey,
+      ),
+    );
+  await recordPersonalMessage(fixture, {
+    phone,
+    providerId: 'personal-inbound-before-switch',
+    text: 'Test inbound on the QR number',
+    outbound: false,
+    at: new Date().toISOString(),
+    status: 'received',
+  });
+  const action = (body?: unknown) =>
+    handleWhatsAppProvider(req('whatsapp/provider', body, uid), env, transport);
+  assert.equal((await (await action({ action: 'disconnect-personal' })).json()).mode, null);
+  assert.equal((await (await action()).json()).mode, null);
+  const setup = await handleAccountChat(req('account/inbox/setup', {}, uid), env, transport);
+  const disconnectedSetup = await setup.json();
+  assert.equal(disconnectedSetup.configured, false);
+  assert.equal(disconnectedSetup.senderPhone, null);
+  assert.equal((await (await action({ action: 'select-meta' })).json()).mode, 'meta');
+  const detail = await handleAccountChat(
+    req(`account/inbox/${id}`, undefined, uid),
+    env,
+    transport,
+  );
+  assert.equal(detail.status, 200);
+  assert.equal((await detail.json()).windowOpen, false);
+  assert.equal((await (await action({ action: 'cancel' })).json()).mode, null);
+  assert.equal((await (await action()).json()).mode, null);
 });

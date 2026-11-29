@@ -1,6 +1,6 @@
 'use client';
 import { useCallback, useEffect, useState, useRef } from 'react';
-import { MessageCircle, QrCode, ShieldCheck, RefreshCw, Smartphone } from 'lucide-react';
+import { MessageCircle, QrCode, ShieldCheck, RefreshCw, Smartphone, Unplug } from 'lucide-react';
 import { labClientAuth } from '@/lib/client-auth';
 import WhatsAppIntegration from './whatsapp-integration';
 import type { PersonalStatus } from '@/lib/personal-whatsapp';
@@ -28,9 +28,14 @@ export default function WhatsAppConnectionOptions({
     [phone, setPhone] = useState(''),
     [pairing, setPairing] = useState(false);
   const justLinked = useRef(false);
+  const mutating = useRef(false);
+  const requestVersion = useRef(0);
+  const [confirmDisconnect, setConfirmDisconnect] = useState(false);
+  const [notice, setNotice] = useState('');
   const [choice, setChoice] = useState<'personal' | null>(null);
   const request = useCallback(
     async (data?: unknown) => {
+      const version = ++requestVersion.current;
       const user = labClientAuth().currentUser;
       if (!user) throw new Error('Sign in with Google to connect WhatsApp.');
       const response = await fetch('/api/whatsapp/provider', {
@@ -44,9 +49,11 @@ export default function WhatsAppConnectionOptions({
       });
       const result = await response.json();
       if (!response.ok) throw new Error(result.error || 'Unable to load WhatsApp connection.');
-      setConnection(result);
-      onProviderChange?.(result.mode);
-      if (result.mode === 'personal') onConnectionChange?.(result.personal?.status === 'connected');
+      if (version === requestVersion.current) {
+        setConnection(result);
+        onProviderChange?.(result.mode);
+        if (result.mode !== 'meta') onConnectionChange?.(result.personal?.status === 'connected');
+      }
       return result as Connection;
     },
     [onConnectionChange, onProviderChange],
@@ -64,7 +71,10 @@ export default function WhatsAppConnectionOptions({
     if (connection?.mode !== 'personal') return;
     const interval = setInterval(
       () => {
-        if (!document.hidden) void request().catch((e) => setError(e.message));
+        if (!document.hidden && !mutating.current)
+          void request().catch((e) => {
+            if (!mutating.current) setError(e.message);
+          });
       },
       connection.personal?.status === 'connected' ? 15000 : 3000,
     );
@@ -76,16 +86,36 @@ export default function WhatsAppConnectionOptions({
       onOpenInbox?.();
     }
   }, [connection?.personal?.status, onOpenInbox]);
-  async function action(data: unknown) {
-    if ((data as any)?.action === 'connect-personal') justLinked.current = true;
+  async function action(data?: {
+    action: string;
+    acceptedUnofficial?: true;
+    phone?: string;
+    relink?: boolean;
+  }) {
+    if (mutating.current) return;
+    mutating.current = true;
+    if (data?.action === 'connect-personal') justLinked.current = true;
+    if (data?.action === 'disconnect-personal') justLinked.current = false;
     setBusy(true);
     setError('');
+    setNotice('');
     try {
       await request(data);
       setChoice(null);
+      if (data?.action === 'disconnect-personal') {
+        setConfirmDisconnect(false);
+        setAccepted(false);
+        setPairing(false);
+        setPhone('');
+        setNotice(
+          'QR WhatsApp disconnected from this portal. If it still appears on your phone under WhatsApp → Linked devices, tap it and choose Log out.',
+        );
+      }
     } catch (e) {
+      justLinked.current = false;
       setError(e instanceof Error ? e.message : 'Connection failed.');
     } finally {
+      mutating.current = false;
       setBusy(false);
     }
   }
@@ -97,6 +127,11 @@ export default function WhatsAppConnectionOptions({
       {error && (
         <div className="notice error" role="alert">
           {error}
+        </div>
+      )}
+      {notice && (
+        <div className="notice" role="status">
+          {notice}
         </div>
       )}
       {!connection && !error && (
@@ -144,8 +179,8 @@ export default function WhatsAppConnectionOptions({
           <div className="wa-choice-heading">
             <h2>Connect your WhatsApp</h2>
             <p>
-              Choose how this Google account will connect. After the first successful connection,
-              the method stays with your account.
+              Choose how this Google account will connect. To switch from a QR connection to Meta,
+              disconnect the linked device here first.
             </p>
           </div>
           <div className="wa-method-grid">
@@ -206,7 +241,7 @@ export default function WhatsAppConnectionOptions({
               <h2>{connection?.locked ? 'Your linked WhatsApp' : 'Link your WhatsApp'}</h2>
               <p>
                 {connection?.locked
-                  ? 'Your connection method is saved for this Google account.'
+                  ? 'Manage the device linked to this Google account.'
                   : 'Approve this linked device on your own phone.'}
               </p>
             </div>
@@ -357,6 +392,48 @@ export default function WhatsAppConnectionOptions({
                   Re-link this device for chat history
                 </button>
               </details>
+            </div>
+          )}
+          {connection?.mode === 'personal' && connection.locked && (
+            <div className="wa-disconnect">
+              {confirmDisconnect ? (
+                <>
+                  <p id="wa-disconnect-help">
+                    This stops QR chat sync and sending from the portal. Saved contacts and
+                    conversations won’t be deleted. You can continue with Meta Business API
+                    afterwards.
+                  </p>
+                  <div className="wa-disconnect-actions">
+                    <button
+                      type="button"
+                      className="button secondary wa-disconnect-button"
+                      aria-describedby="wa-disconnect-help"
+                      disabled={busy}
+                      onClick={() => void action({ action: 'disconnect-personal' })}
+                    >
+                      {busy ? 'Disconnecting…' : 'Yes, disconnect'}
+                    </button>
+                    <button
+                      type="button"
+                      className="button secondary"
+                      disabled={busy}
+                      onClick={() => setConfirmDisconnect(false)}
+                    >
+                      Keep connected
+                    </button>
+                  </div>
+                </>
+              ) : (
+                <button
+                  type="button"
+                  className="button secondary wa-disconnect-button"
+                  disabled={busy}
+                  onClick={() => setConfirmDisconnect(true)}
+                >
+                  <Unplug size={17} />
+                  Disconnect QR WhatsApp
+                </button>
+              )}
             </div>
           )}
           <p className="wa-hosting-note">

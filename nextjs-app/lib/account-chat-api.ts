@@ -483,7 +483,10 @@ export async function handleAccountChat(
       });
     }
     const personalState = personal ? await personalStatus(store) : null;
-    const connection = personal ? null : await readChatConnection(store);
+    const connection =
+      personal || (binding?.data.qrDisconnected && !binding.data.mode)
+        ? null
+        : await readChatConnection(store);
     const webhookStatus =
       env.serviceAccountJson && !personal ? await store.read('inboxStatus/webhook') : null;
     const configuration = personal
