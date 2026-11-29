@@ -81,6 +81,7 @@ const OfferForm = dynamic(() => import('./forms').then((m) => m.OfferForm), {
 const CustomerForm = dynamic(() => import('./forms').then((m) => m.CustomerForm), {
   loading: SectionLoading,
 });
+const CustomerImport = dynamic(() => import('./customer-import'), { loading: SectionLoading });
 const CatalogForm = dynamic(() => import('./forms').then((m) => m.CatalogForm), {
   loading: SectionLoading,
 });
@@ -1100,6 +1101,14 @@ export default function Dashboard() {
                       Refresh
                     </button>
                   )}
+                  {accountMode && (
+                    <button
+                      className="button secondary"
+                      onClick={() => setModal('customer-import')}
+                    >
+                      Import contacts
+                    </button>
+                  )}
                   <button className="button primary" onClick={() => setModal('customer')}>
                     <Plus size={16} />
                     Add customer
@@ -1445,6 +1454,9 @@ export default function Dashboard() {
         <div className="loading-indicator" aria-label="Loading records">
           <LoaderCircle className="spin" size={17} />
         </div>
+      )}
+      {modal === 'customer-import' && accountMode && (
+        <CustomerImport onClose={() => setModal(null)} onSaved={loadCustomers} />
       )}
       {modal === 'campaign' && (
         <CampaignForm

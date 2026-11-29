@@ -109,7 +109,8 @@ export async function GET(request: NextRequest, context: Context) {
   try {
     const p = (await context.params).path;
     const key = p.join('/');
-    if (key === 'whatsapp/provider') return handleWhatsAppProvider(request, accountEnvironment(true));
+    if (key === 'whatsapp/provider')
+      return handleWhatsAppProvider(request, accountEnvironment(true));
     if (p[0] === 'account' && p[1] === 'team') return handleTeam(request, accountEnvironment(true));
     if (p[0] === 'account' && p[1] === 'templates')
       return handleTemplateManager(request, accountEnvironment(true));
@@ -129,6 +130,7 @@ export async function GET(request: NextRequest, context: Context) {
       return accountConnection(request);
     if (
       key === 'account/customers' ||
+      key === 'account/customers/import' ||
       (p[0] === 'account' && p[1] === 'customers' && p[3] === 'consent')
     )
       return accountCustomersRequest(request);
@@ -230,7 +232,8 @@ export async function POST(request: NextRequest, context: Context) {
   try {
     const p = (await context.params).path;
     const key = p.join('/');
-    if (key === 'whatsapp/provider') return handleWhatsAppProvider(request, accountEnvironment(true));
+    if (key === 'whatsapp/provider')
+      return handleWhatsAppProvider(request, accountEnvironment(true));
     if (p[0] === 'account' && p[1] === 'team') return handleTeam(request, accountEnvironment(true));
     if (p[0] === 'account' && p[1] === 'templates')
       return handleTemplateManager(request, accountEnvironment(true));
@@ -250,6 +253,7 @@ export async function POST(request: NextRequest, context: Context) {
       return accountConnection(request);
     if (
       key === 'account/customers' ||
+      key === 'account/customers/import' ||
       (p[0] === 'account' && p[1] === 'customers' && p[3] === 'consent')
     )
       return accountCustomersRequest(request);

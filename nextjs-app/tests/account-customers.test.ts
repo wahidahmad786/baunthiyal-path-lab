@@ -134,3 +134,68 @@ test('customer list uses database count queries and reports truncation without i
   assert.equal(result.customers[0].marketing.eventId, undefined);
   assert.equal(sent.filter((url) => url.endsWith(':runAggregationQuery')).length, 2);
 });
+
+test('imports 500 account contacts in batches, skipping existing numbers and never granting consent', async () => {
+  const contacts = Array.from({ length: 500 }, (_, i) => ({
+    name: `Test Contact ${i}`,
+    phone: String(9000000000 + i),
+  }));
+  let reads = 0;
+  let committed = 0;
+  const mock: typeof fetch = async (url, init) => {
+    const endpoint = String(url);
+    if (endpoint.includes('accounts:lookup'))
+      return Response.json({ users: [{ localId: 'test-owner', emailVerified: true }] });
+    const payload = JSON.parse(String(init?.body));
+    if (endpoint.endsWith(':batchGet')) {
+      reads++;
+      assert.equal(payload.documents.length, 100);
+      assert.ok(payload.documents.every((name: string) => name.includes('/test-owner/customers/')));
+      return Response.json(
+        payload.documents.map((name: string, index: number) =>
+          reads === 1 && index === 0 ? { found: { name } } : { missing: name },
+        ),
+      );
+    }
+    assert.ok(endpoint.endsWith(':commit'));
+    for (const write of payload.writes) {
+      assert.equal(write.currentDocument.exists, false);
+      assert.match(write.update.name, /\/test-owner\/customers\/[^/]+$/);
+      assert.equal(write.update.fields.marketing.mapValue.fields.status.stringValue, 'not_asked');
+      assert.equal(write.update.fields.marketing.mapValue.fields.eventId.stringValue, '');
+    }
+    committed += payload.writes.length;
+    return Response.json({});
+  };
+  const reply = await handleAccountCustomers(
+    new Request(`${origin}/api/account/customers/import`, {
+      method: 'POST',
+      headers: { origin, authorization: 'Bearer token' },
+      body: JSON.stringify({ contacts }),
+    }),
+    env,
+    mock,
+  );
+  assert.equal(reply.status, 200);
+  assert.deepEqual(await reply.json(), { imported: 499, duplicates: 1, incomplete: false });
+  assert.equal(reads, 5);
+  assert.equal(committed, 499);
+});
+
+test('CSV import refuses client-provided consent and identity fields before writing', async () => {
+  const reply = await handleAccountCustomers(
+    new Request(`${origin}/api/account/customers/import`, {
+      method: 'POST',
+      headers: { origin, authorization: 'Bearer token' },
+      body: JSON.stringify({
+        contacts: [{ name: 'Test name', phone: '9000000000', marketingConsent: true }],
+      }),
+    }),
+    env,
+    async (url) => {
+      assert.ok(String(url).includes('accounts:lookup'));
+      return Response.json({ users: [{ localId: 'test-owner', emailVerified: true }] });
+    },
+  );
+  assert.equal(reply.status, 400);
+});

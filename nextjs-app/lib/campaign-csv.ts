@@ -79,6 +79,8 @@ export function parseCampaignCsv(text: string) {
   if (rows.length > campaignCsvMaxRows)
     throw new Error('Use a CSV with at most 5,000 contact rows.');
   const phones = new Set<string>();
+  const names = new Map<string, string>();
+  const nameColumn = headers.findIndex((h) => /^(name|full name|contact name)$/i.test(h));
   let invalid = 0;
   let duplicate = 0;
   for (const row of rows) {
@@ -89,9 +91,16 @@ export function parseCampaignCsv(text: string) {
     const number = phone(row[columns[0]] || '');
     if (!number) invalid++;
     else if (phones.has(number)) duplicate++;
-    else phones.add(number);
+    else {
+      phones.add(number);
+      const name = row[nameColumn]
+        ?.replace(/[\r\n\t]+/g, ' ')
+        .trim()
+        .slice(0, 120);
+      if (name && name.length >= 2) names.set(number, name);
+    }
   }
-  return { phones, invalid, duplicate };
+  return { phones, names, invalid, duplicate };
 }
 
 export function matchCampaignCsv(

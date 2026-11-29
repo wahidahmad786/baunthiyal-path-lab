@@ -1,3 +1,4 @@
+import { z } from 'zod';
 import type { Customer } from './domain';
 import { customerConsentSchema, customerInputSchema } from './customer-input';
 import { allowedRequestOrigin } from './request-origin';
@@ -34,8 +35,8 @@ const array = (values: string[]): FirestoreValue => ({
   arrayValue: { values: values.map(string) },
 });
 
-async function readInput(request: Request) {
-  if (Number(request.headers.get('content-length')) > 16384)
+async function readInput(request: Request, limit = 16384) {
+  if (Number(request.headers.get('content-length')) > limit)
     throw new CustomerError(413, 'Customer details are too large.');
   if (!request.body) throw new CustomerError(400, 'Enter customer details.');
   const reader = request.body.getReader();
@@ -45,7 +46,7 @@ async function readInput(request: Request) {
     const { done, value } = await reader.read();
     if (done) break;
     length += value.byteLength;
-    if (length > 16384) {
+    if (length > limit) {
       await reader.cancel();
       throw new CustomerError(413, 'Customer details are too large.');
     }
@@ -125,6 +126,103 @@ export async function handleAccountCustomers(
     const customerPath = `projects/${env.projectId}/databases/(default)/documents/bpl_customerWorkspaces/${uid}/customers`;
     const headers = { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' };
     const pathname = new URL(request.url).pathname;
+    if (/^\/api\/account\/customers\/import\/?$/.test(pathname)) {
+      if (request.method !== 'POST') return json({ error: 'Method not allowed' }, 405);
+      const schema = z
+        .object({
+          contacts: z
+            .array(customerInputSchema.pick({ name: true, phone: true }).strict())
+            .min(1)
+            .max(1000),
+        })
+        .strict();
+      const parsed = schema.safeParse(await readInput(request, 768 * 1024));
+      if (!parsed.success)
+        throw new CustomerError(400, 'Import up to 1,000 valid names and phone numbers.');
+      const contacts = [
+        ...new Map(parsed.data.contacts.map((contact) => [contact.phone, contact])).values(),
+      ];
+      let imported = 0;
+      let duplicates = parsed.data.contacts.length - contacts.length;
+      const endpoint = (method: string, body: object) =>
+        send(`${documents}:${method}`, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify(body),
+          signal: AbortSignal.timeout(15000),
+        });
+      for (let i = 0; i < contacts.length; i += 100) {
+        try {
+          const batch = await Promise.all(
+            contacts.slice(i, i + 100).map(async (contact) => ({
+              ...contact,
+              id: await customerId(contact.phone),
+            })),
+          );
+          const documentNames = batch.map(({ id }) => `${customerPath}/${id}`);
+          let complete = false;
+          // A concurrent create can invalidate the atomic batch. Recheck once without overwriting anyone.
+          for (let attempt = 0; attempt < 2 && !complete; attempt++) {
+            const lookup = await endpoint('batchGet', {
+              documents: documentNames,
+              mask: { fieldPaths: ['id'] },
+            });
+            if (!lookup.ok) throw new Error('Customer lookup failed');
+            const existing: { missing?: string; found?: { name: string } }[] = await lookup.json();
+            const known = new Set(existing.map((entry) => entry.found?.name || entry.missing));
+            if (!documentNames.every((name) => known.has(name)))
+              throw new Error('Incomplete lookup');
+            const missing = new Set(
+              existing.flatMap((entry) => (entry.missing ? [entry.missing] : [])),
+            );
+            const timestamp = { timestampValue: new Date().toISOString() };
+            const writes = batch.flatMap(({ id, name, phone }) =>
+              missing.has(`${customerPath}/${id}`)
+                ? [
+                    {
+                      update: {
+                        name: `${customerPath}/${id}`,
+                        fields: {
+                          ownerId: string(uid),
+                          id: string(id),
+                          name: string(name),
+                          phone: string(phone),
+                          createdAt: timestamp,
+                          groups: array([]),
+                          testIds: array([]),
+                          visits: { integerValue: '0' },
+                          marketing: {
+                            mapValue: {
+                              fields: {
+                                status: string('not_asked'),
+                                source: string('CSV import'),
+                                at: timestamp,
+                                eventId: string(''),
+                              },
+                            },
+                          },
+                        },
+                      },
+                      currentDocument: { exists: false },
+                    },
+                  ]
+                : [],
+            );
+            if (writes.length) {
+              const response = await endpoint('commit', { writes });
+              if (!response.ok) continue;
+            }
+            imported += writes.length;
+            duplicates += batch.length - writes.length;
+            complete = true;
+          }
+          if (!complete) throw new Error('Customer import failed');
+        } catch {
+          return json({ imported, duplicates, incomplete: true });
+        }
+      }
+      return json({ imported, duplicates, incomplete: false });
+    }
     const consentMatch = pathname.match(/^\/api\/account\/customers\/([a-f0-9]{32})\/consent\/?$/);
     if (consentMatch) {
       if (request.method !== 'POST') return json({ error: 'Method not allowed' }, 405);
