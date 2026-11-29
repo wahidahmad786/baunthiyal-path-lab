@@ -256,3 +256,12 @@
   color: #a32d29;
   border-color: #e7c5c2;
 }
+.wa-choice-heading { border-left: 3px solid var(--teal); padding-left: 16px; }
+.wa-method { border-top: 3px solid var(--teal); border-radius: 14px; }
+.wa-method-icon { background: var(--teal-light); color: var(--teal); }
+.wa-method p, .wa-method li, .wa-choice-heading p { color: var(--muted); }
+@media (max-width: 760px) {
+  .wa-method-grid { grid-template-columns: 1fr; }
+  .wa-method { padding: 20px; }
+  .wa-method .button { width: 100%; }
+}

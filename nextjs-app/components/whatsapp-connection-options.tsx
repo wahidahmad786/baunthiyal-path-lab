@@ -176,19 +176,19 @@ export default function WhatsAppConnectionOptions({
       )}
       {connection && !connection.mode && !choice && (
         <>
-          <div className="wa-choice-heading">
-            <h2>Connect your WhatsApp</h2>
+          <header className="wa-choice-heading">
+            <h2>Choose a connection method</h2>
             <p>
               Choose how this Google account will connect. To switch from a QR connection to Meta,
               disconnect the linked device here first.
             </p>
-          </div>
+          </header>
           <div className="wa-method-grid">
             <article className="card wa-method">
               <div className="wa-method-icon">
                 <ShieldCheck />
               </div>
-              <span className="wa-method-label">OFFICIAL BUSINESS PLATFORM</span>
+
               <h3>Meta Business API</h3>
               <p>
                 Connect an eligible WhatsApp Business number with Meta. Use approved templates,
@@ -211,7 +211,7 @@ export default function WhatsAppConnectionOptions({
               <div className="wa-method-icon">
                 <QrCode />
               </div>
-              <span className="wa-method-label">PERSONAL OR BUSINESS MOBILE APP</span>
+
               <h3>Link your WhatsApp</h3>
               <p>
                 Scan a QR code or use a pairing code from your phone. Keep using your existing

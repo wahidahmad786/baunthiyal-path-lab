@@ -18,53 +18,42 @@ export default function PublicHome() {
       </header>
       <main className="lab-home-main">
         <div className="lab-home-copy">
-          <span className="eyebrow">CARE. CONNECT. GROW.</span>
           <h1>
-            Better health.
+            Your lab’s
             <br />
-            <em>Closer connections.</em>
+            <em>WhatsApp workspace.</em>
           </h1>
           <p>
-            A thoughtful workspace for patient care, health offers, and meaningful conversations
-            with your community.
+            Manage conversations, coordinate bookings and share health packages with patients who
+            choose to hear from your lab.
           </p>
           <Link href="/login/" className="button primary">
-            Sign in with Google <ArrowRight size={18} />
+            Open workspace <ArrowRight size={18} />
           </Link>
-          <span className="lab-home-caption">
-            <ShieldCheck size={15} /> Your workspace, securely in one place.
-          </span>
         </div>
-        <div className="lab-home-art" aria-hidden="true">
-          <div className="lab-home-orbit" />
-          <div className="lab-home-symbol">
-            <FlaskConical size={86} strokeWidth={1.3} />
-            <span>BAUNTHIYAL PATH LAB</span>
-          </div>
-          <span className="lab-home-float first">
-            <HeartPulse size={21} />
-            Care that connects
-          </span>
-          <span className="lab-home-float second">
-            <Users size={21} />A healthier community
-          </span>
-        </div>
+        <img
+          className="lab-photo"
+          src="/laboratory.webp"
+          alt="Laboratory staff working at a diagnostic bench"
+          width="1080"
+          height="720"
+        />
       </main>
       <div className="lab-home-benefits">
         <div>
           <FlaskConical size={22} />
-          <strong>Patient care</strong>
-          <span>Keep every health journey organized.</span>
+          <strong>Bookings</strong>
+          <span>Track requests and confirmed visits.</span>
         </div>
         <div>
           <HeartPulse size={22} />
-          <strong>Meaningful outreach</strong>
-          <span>Bring preventive care closer.</span>
+          <strong>Campaigns</strong>
+          <span>Prepare offers and seasonal drafts.</span>
         </div>
         <div>
           <ShieldCheck size={22} />
-          <strong>Trusted communication</strong>
-          <span>Connect with care and consent.</span>
+          <strong>WhatsApp inbox</strong>
+          <span>Manage conversations and quick replies.</span>
         </div>
       </div>
       <footer className="lab-home-footer">
