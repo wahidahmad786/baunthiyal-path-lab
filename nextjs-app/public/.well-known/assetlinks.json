@@ -1,0 +1,14 @@
+[
+  {
+    "relation": [
+      "delegate_permission/common.handle_all_urls"
+    ],
+    "target": {
+      "namespace": "android_app",
+      "package_name": "in.baunthiyal.labcrm",
+      "sha256_cert_fingerprints": [
+        "4D:EB:7F:8B:6D:C0:46:5E:D2:B6:12:3D:9D:F7:A3:75:D0:CC:07:5E:E8:3E:9F:65:30:2C:E3:63:33:02:CC:B0"
+      ]
+    }
+  }
+]
