@@ -1,9 +1,9 @@
 .inbox {
-  --wa-ink: #152524;
-  --wa-secondary: #526761;
-  --wa-green: #08785d;
-  --wa-line: #e5ece9;
-  --wa-toolbar: #f0f3f2;
+  --wa-ink: var(--navy);
+  --wa-secondary: var(--muted);
+  --wa-green: var(--teal);
+  --wa-line: var(--line);
+  --wa-toolbar: var(--bg);
   min-width: 0;
 }
 .shell {
@@ -948,7 +948,7 @@
 .shell { height: calc(100dvh - 103px); min-height: 0; }
 .threadHeading { border-bottom: 1px solid var(--wa-line); margin-bottom: 10px; }
 .chatHeader { background: #fff; }
-.messages { background: #f4f5ef; }
+.messages { background: #eff7fd; }
 .composerDock { background: #fff; padding-bottom: env(safe-area-inset-bottom); }
 @media (max-width: 760px) {
   .shell { height: calc(100dvh - 72px); }
@@ -956,3 +956,5 @@
 @media (max-width: 690px) {
   .backButton { width: 44px; height: 44px; color: var(--wa-green); }
 }
+
+.contact.selected, .outbound .bubble { background-color: var(--teal-light); }

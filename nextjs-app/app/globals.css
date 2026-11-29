@@ -4030,26 +4030,26 @@ tbody tr:hover {
 
 /* Shared workspace surfaces and navigation */
 :root {
-  --navy: #153942;
-  --text: #253f43;
-  --muted: #586d70;
-  --teal: #087354;
-  --teal-dark: #075c46;
-  --teal-light: #e6f4eb;
-  --line: #dbe3df;
-  --bg: #f7f7f2;
+  --navy: #0d2861;
+  --text: #203855;
+  --muted: #495f79;
+  --teal: #1c50bd;
+  --teal-dark: #123882;
+  --teal-light: #e1f3ff;
+  --line: #d4e4f1;
+  --bg: #f1f8fe;
 }
 .sidebar { background: var(--navy); color: white; border: 0; }
 .sidebar nav { margin-top: 16px; }
 .sidebar .brand strong, .sidebar .brand strong span, .side-user strong { color: #fff; }
-.sidebar .brand small, .side-user small, .sidebar .legal-links a { color: #bed0cf; }
-.sidebar .side-label { text-transform: uppercase; color: #a8c4c1; font-size: 10px; margin: 18px 0 6px; }
-.sidebar .side-item { color: #dbe8e5; font-size: 13px; padding-block: 10px; margin-bottom: 2px; }
-.sidebar .side-item:hover, .sidebar .side-item.active { background: #275257; color: white; }
-.sidebar .side-item.active:before { background: #6dd5a9; }
-.sidebar .count { color: #124737; }
+.sidebar .brand small, .side-user small, .sidebar .legal-links a { color: #cee2fa; }
+.sidebar .side-label { text-transform: uppercase; color: #a7c7ed; font-size: 10px; margin: 18px 0 6px; }
+.sidebar .side-item { color: #e1efff; font-size: 13px; padding-block: 10px; margin-bottom: 2px; }
+.sidebar .side-item:hover, .sidebar .side-item.active { background: #21498c; color: white; }
+.sidebar .side-item.active:before { background: #8ed6ff; }
+.sidebar .count { color: #153d7d; }
 .sidebar-bottom { padding-top: 18px; }
-.side-user { border-color: #426168; }
+.side-user { border-color: #365689; }
 .side-user .icon-button, .sidebar-close { color: white; background: transparent; }
 .topbar { background: white; }
 .workspace-page { padding-bottom: 24px; animation: workspace-enter 160ms ease-out; }
@@ -4065,7 +4065,7 @@ tbody tr:hover {
 .metric-top { font-size: 13px; color: var(--muted); }
 .metric > strong { font-size: clamp(25px, 3vw, 38px); }
 .metric > small, .quick-action small { font-size: 12px; color: var(--muted); }
-.metric.accent { background: #eaf4ec; }
+.metric.accent { background: #d9efff; }
 .overview-lower { grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr); }
 .activity-panel ul { padding: 0; margin: 0; list-style: none; }
 .activity-panel li + li { border-top: 1px solid var(--line); }
@@ -4129,4 +4129,28 @@ tbody tr:hover {
   .sidebar-overlay { display: block; }
   .login-layout { grid-template-columns: 1fr; max-width: 470px; }
   .login-photo { display: none; }
+}
+
+.lab-home { background: white; }
+.lab-home-main { background-color: #d9f1ff; }
+.lab-home-header, .lab-home-benefits { background-color: white; }
+.lab-home-footer { color: var(--muted); background-color: var(--bg); }
+.public-brand strong, .lab-home-benefits strong, .workspace-page h1,
+.panel-heading h2, .metric > strong { color: var(--navy); }
+.public-brand span { color: var(--muted); }
+.lab-home-benefits svg, .text-button { color: var(--teal); }
+.login-icon, .metric-icon, .metric.accent .metric-icon, .sidebar .count {
+  background: var(--teal-light);
+  color: var(--teal-dark);
+}
+.button.secondary { color: var(--navy); border-color: var(--line); }
+.button.secondary:hover:not(:disabled) { background-color: var(--teal-light); }
+.seasonal-starters, .wa-choice-note {
+  color: var(--navy);
+  background-color: var(--teal-light);
+  border-color: var(--line);
+}
+.seasonal-starters-heading p, .seasonal-starters-grid button { color: var(--text); }
+button:focus-visible, a:focus-visible, input:focus, select:focus, textarea:focus {
+  outline-color: #518de4;
 }

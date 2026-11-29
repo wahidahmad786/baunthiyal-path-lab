@@ -23,8 +23,8 @@
   display: grid;
   place-items: center;
   border-radius: 11px;
-  color: #338a7e;
-  background: #eef7f2;
+  color: var(--teal);
+  background: var(--teal-light);
 }
 .pendingIcon {
   color: #a39368;
@@ -32,14 +32,14 @@
 }
 .summaryItem strong {
   display: block;
-  color: #234d45;
+  color: var(--navy);
   font-size: 26px;
   font-weight: 600;
   line-height: 1.15;
 }
 .summaryItem div > span {
   display: block;
-  color: #8b9e95;
+  color: var(--muted);
   font-size: 11px;
   line-height: 1.7;
   margin-top: 6px;
