@@ -1,0 +1,13 @@
+plugins { id 'com.android.application' version '8.9.1' }
+android {
+    namespace 'in.baunthiyal.labcrm'
+    compileSdk 35
+    defaultConfig {
+        applicationId 'in.baunthiyal.labcrm'
+        minSdk 24
+        targetSdk 35
+        versionCode 1
+        versionName '1.1'
+    }
+}
+dependencies { implementation 'androidx.browser:browser:1.2.0' }
