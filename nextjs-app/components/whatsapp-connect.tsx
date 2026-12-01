@@ -1,6 +1,6 @@
 'use client';
 import { useEffect, useRef, useState } from 'react';
-import { Check, LoaderCircle, MessageCircle, RefreshCw, ShieldCheck } from 'lucide-react';
+import { Check, LoaderCircle, MessageCircle, RefreshCw, ShieldCheck, Unplug } from 'lucide-react';
 import { labClientAuth } from '@/lib/client-auth';
 import { loadFacebookSdk } from '@/lib/facebook-sdk';
 import { readEmbeddedEvent, type EmbeddedAssets, type EmbeddedStatus } from '@/lib/embedded-signup';
@@ -27,11 +27,15 @@ async function api(action = '', body?: unknown) {
 export default function WhatsAppConnect({
   saved,
   onConnected,
+  onDisconnected,
+  disconnectDisabled = false,
   guided = false,
 }: {
   saved: ConnectionSummary | null;
   guided?: boolean;
   onConnected: (connection: ConnectionSummary) => void;
+  onDisconnected: () => void;
+  disconnectDisabled?: boolean;
 }) {
   const [status, setStatus] = useState<EmbeddedStatus | null>(null);
   const [prepared, setPrepared] = useState<{
@@ -42,6 +46,7 @@ export default function WhatsAppConnect({
   const [busy, setBusy] = useState('loading');
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
+  const [confirmDisconnect, setConfirmDisconnect] = useState(false);
   const [health, setHealth] = useState<{
     tokenExpiresAt: string | null;
     dataAccessExpiresAt: string | null;
@@ -93,6 +98,45 @@ export default function WhatsAppConnect({
       setError(e instanceof Error ? e.message : 'Unable to check Meta access.');
     } finally {
       setBusy('');
+    }
+  }
+  async function disconnect() {
+    if (!saved || busy || disconnectDisabled) return;
+    const user = labClientAuth().currentUser;
+    if (!user) {
+      setError('Sign in to manage your WhatsApp connection.');
+      return;
+    }
+    setBusy('disconnect');
+    setError('');
+    setNotice('');
+    try {
+      const response = await fetch('/api/whatsapp/provider', {
+        method: 'POST',
+        cache: 'no-store',
+        headers: {
+          Authorization: `Bearer ${await user.getIdToken()}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ action: 'disconnect-meta', phoneNumberId: saved.phoneNumberId }),
+      });
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.error || 'Unable to disconnect WhatsApp.');
+      if (!mounted.current || labClientAuth().currentUser?.uid !== user.uid) return;
+      cleanup.current?.();
+      setPrepared(null);
+      setConfirmDisconnect(false);
+      setHealth(null);
+      setNotice('Meta WhatsApp disconnected from this CRM. Your saved chats were kept.');
+      onDisconnected();
+      if (guided) {
+        await prepare();
+      }
+    } catch (e) {
+      if (mounted.current)
+        setError(e instanceof Error ? e.message : 'Unable to disconnect WhatsApp.');
+    } finally {
+      if (mounted.current) setBusy('');
     }
   }
   function connect() {
@@ -288,16 +332,56 @@ export default function WhatsAppConnect({
             Check connection
           </button>
         )}
+        {saved && !confirmDisconnect && (
+          <button
+            type="button"
+            className="button secondary"
+            disabled={!!busy || disconnectDisabled}
+            onClick={() => setConfirmDisconnect(true)}
+          >
+            <Unplug size={16} /> Disconnect Meta WhatsApp
+          </button>
+        )}
         {busy && (
           <span role="status">
             {busy === 'meta'
               ? 'Complete the Meta permission popup…'
               : busy === 'saving'
                 ? 'Verifying and saving your WhatsApp account…'
-                : 'Checking connection…'}
+                : busy === 'disconnect'
+                  ? 'Disconnecting Meta WhatsApp…'
+                  : 'Checking connection…'}
           </span>
         )}
       </div>
+      {saved && confirmDisconnect && (
+        <div className="notice">
+          <p id="meta-disconnect-help">
+            Disconnect {saved.phone} from this CRM? New messages and replies through this connection
+            will stop. Saved chats and contacts stay in the CRM. Your number and account in Meta and
+            the WhatsApp Business app are not deleted.
+          </p>
+          <div className="inline-actions">
+            <button
+              type="button"
+              className="button secondary"
+              disabled={!!busy}
+              onClick={() => setConfirmDisconnect(false)}
+            >
+              Keep connected
+            </button>
+            <button
+              type="button"
+              className="button secondary"
+              aria-describedby="meta-disconnect-help"
+              disabled={!!busy || disconnectDisabled}
+              onClick={() => void disconnect()}
+            >
+              Yes, disconnect Meta WhatsApp
+            </button>
+          </div>
+        </div>
+      )}
     </section>
   );
 }

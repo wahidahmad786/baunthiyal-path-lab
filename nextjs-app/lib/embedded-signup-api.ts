@@ -1,4 +1,4 @@
-import { requireMetaProvider, providerPath } from './whatsapp-provider';
+import { requireMetaProvider, providerPath, unchangedDocument } from './whatsapp-provider';
 import {
   ChatError,
   ChatStore,
@@ -16,6 +16,7 @@ import { claimWhatsAppAccount } from './whatsapp-account-owner';
 import {
   connectionSummary,
   decryptConnection,
+  embeddedSignupSessionPath as sessionPath,
   encryptConnection,
   verifyMetaConnection,
   type ConnectionRecord,
@@ -29,7 +30,6 @@ export type EmbeddedEnvironment = ChatEnvironment & {
   embeddedEnabled?: boolean;
   coexistenceEnabled?: boolean;
 };
-const sessionPath = 'integrationSessions/embedded-signup';
 const cookieName = '__Secure-bpl-wa-connect';
 const idPattern = /^[1-9]\d{4,29}$/;
 const random = () =>
@@ -196,8 +196,8 @@ export async function handleEmbeddedSignup(
     if (action !== 'check' && !status.ready)
       throw new ChatError(503, status.reason!, 'EMBEDDED_SIGNUP_NOT_READY');
     const store = await ChatStore.open(env, identity.uid, send, identity.token, true);
-    // Preparing a popup does not choose a provider. Reserve only before completing it.
-    await requireMetaProvider(store, action === 'complete');
+    // Preparing a popup does not choose a provider. Validate the session before reserving one.
+    const existingBinding = await requireMetaProvider(store);
     if (action === 'check') {
       const record = await readChatConnection(store);
       if (!record) throw new ChatError(409, 'Connect WhatsApp first.');
@@ -276,13 +276,34 @@ export async function handleEmbeddedSignup(
         409,
         'WhatsApp Business app onboarding is not enabled for this portal yet. Your mobile app has not been changed.',
       );
+    // Reserve Meta and consume the one-time session in the same commit. A disconnected
+    // or superseded popup must not restore the provider choice.
     await store.commit([
+      existingBinding?.data.mode === 'meta'
+        ? unchangedDocument(existingBinding)
+        : store.write(
+            providerPath,
+            {
+              ownerId: identity.uid,
+              mode: 'meta',
+              locked: false,
+              phone: null,
+              connectedAt: null,
+              ...(existingBinding?.data.qrDisconnected === true ? { qrDisconnected: true } : {}),
+              updatedAt: at(),
+            },
+            existingBinding,
+          ),
       store.write(
         sessionPath,
         { ...previousSession.data, phase: 'exchanging', updatedAt: at() },
         previousSession,
       ),
     ]);
+    const providerBinding =
+      existingBinding?.data.mode === 'meta' ? existingBinding : await store.read(providerPath);
+    if (!providerBinding || providerBinding.data.mode !== 'meta')
+      throw new ChatError(409, 'WhatsApp was disconnected while this session was open.');
     // The one-use code expires after 30 seconds. Exchange it immediately; never log it.
     const exchanged = await graph(
       env,
@@ -379,6 +400,7 @@ export async function handleEmbeddedSignup(
         String(crypto.getRandomValues(new Uint32Array(1))[0] % 1000000).padStart(6, '0');
       record.registrationPin = pin;
       await store.commit([
+        unchangedDocument(providerBinding),
         store.write(
           registrationPath,
           {
@@ -437,23 +459,18 @@ export async function handleEmbeddedSignup(
       finalSession.data.stateHash !== (await chatHash(input.sessionId))
     )
       throw new ChatError(409, 'Meta has not verified the account callback yet. Please reconnect.');
-    const providerBinding = await requireMetaProvider(store, true);
     await store.commit([
-      ...(providerBinding
-        ? [
-            store.write(
-              providerPath,
-              {
-                ...providerBinding.data,
-                locked: true,
-                phone: record.phone,
-                connectedAt: providerBinding.data.connectedAt || at(),
-                updatedAt: at(),
-              },
-              providerBinding,
-            ),
-          ]
-        : []),
+      store.write(
+        providerPath,
+        {
+          ...providerBinding.data,
+          locked: true,
+          phone: record.phone,
+          connectedAt: providerBinding.data.connectedAt || at(),
+          updatedAt: at(),
+        },
+        providerBinding,
+      ),
       {
         update: {
           name: `projects/${env.projectId}/databases/(default)/documents/bpl_whatsappConnections/${identity.uid}`,

@@ -10,10 +10,14 @@ import {
   startPersonal,
 } from './personal-whatsapp';
 import type { ChatEnvironment } from './chat-types';
+import { disconnectMeta } from './whatsapp-meta-disconnect';
 const inputSchema = z.discriminatedUnion('action', [
   z.object({ action: z.literal('select-meta') }).strict(),
   z.object({ action: z.literal('cancel') }).strict(),
   z.object({ action: z.literal('disconnect-personal') }).strict(),
+  z
+    .object({ action: z.literal('disconnect-meta'), phoneNumberId: z.string().regex(/^\d{5,30}$/) })
+    .strict(),
   z
     .object({
       action: z.literal('connect-personal'),
@@ -49,6 +53,7 @@ export async function handleWhatsAppProvider(
         );
       const input = parsed.data;
       if (input.action === 'disconnect-personal') await disconnectPersonal(store);
+      if (input.action === 'disconnect-meta') await disconnectMeta(store, input.phoneNumberId);
       if (input.action === 'select-meta') await reserveProvider(store, 'meta');
       if (input.action === 'connect-personal') {
         const previous = await providerDocument(store);

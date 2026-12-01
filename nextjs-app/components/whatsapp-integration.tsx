@@ -25,8 +25,10 @@ const empty = {
 };
 export default function WhatsAppIntegration({
   onConnectionChange,
+  onDisconnected,
 }: {
   onConnectionChange?: (connected: boolean) => void;
+  onDisconnected?: () => void;
 }) {
   const [values, setValues] = useState(empty);
   const [saved, setSaved] = useState<ConnectionSummary | null>(null);
@@ -183,6 +185,17 @@ export default function WhatsAppIntegration({
       {!loading && (
         <WhatsAppConnect
           saved={saved}
+          disconnectDisabled={!!busy}
+          onDisconnected={() => {
+            setSaved(null);
+            setValues(empty);
+            setWebhook(null);
+            setVerificationFailed(false);
+            setError('');
+            setNotice('');
+            onConnectionChange?.(false);
+            onDisconnected?.();
+          }}
           onConnected={(connection) => {
             setSaved(connection);
             setVerificationFailed(false);

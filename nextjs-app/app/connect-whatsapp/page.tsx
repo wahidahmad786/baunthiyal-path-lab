@@ -134,6 +134,13 @@ export default function ConnectWhatsAppPage() {
               key={workspace.uid}
               saved={workspace.connection}
               guided
+              onDisconnected={() => {
+                setWorkspace((current) =>
+                  current.phase === 'ready' && current.uid === workspace.uid
+                    ? { ...current, connection: null }
+                    : current,
+                );
+              }}
               onConnected={(connection) => {
                 setWorkspace((current) =>
                   current.phase === 'ready' && current.uid === workspace.uid

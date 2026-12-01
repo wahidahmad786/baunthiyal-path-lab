@@ -6,6 +6,7 @@ import { auth, adminApp, db } from '../lib/server/firebase';
 import { encryptConnection, type ConnectionRecord } from '../lib/whatsapp-connection';
 import { handleAccountChat, chatHash } from '../lib/account-chat-api';
 import { handleWhatsAppWebhook } from '../lib/whatsapp-webhook';
+import { handleWhatsAppProvider } from '../lib/whatsapp-provider-api';
 import { clearServiceTokenCacheForTests } from '../lib/google-service-account';
 import type { ChatEnvironment } from '../lib/chat-types';
 
@@ -406,4 +407,104 @@ test('changing the connected sender cannot reuse another phone’s callback read
   const detail = await result.json();
   assert.equal(detail.configured, false);
   assert.equal(detail.windowOpen, false);
+});
+
+test('only the workspace owner can remove the targeted Meta connection, preserving data', async () => {
+  const workspacePath = `bpl_customerWorkspaces/${owner}`;
+  const workspace = db().doc(workspacePath);
+  const workspaceDoc = (path: string) => db().doc(`${workspacePath}/${path}`);
+  const connectedId = '777777777';
+  const ownerDoc = db().doc(`bpl_whatsappConnections/${owner}`);
+  const otherDoc = db().doc(`bpl_whatsappConnections/${other}`);
+  const accountClaim = db().doc(`bpl_whatsappAccountOwners/${credentials.businessAccountId}`);
+  const registration = workspaceDoc(`integrationSecrets/registration-${connectedId}`);
+  const session = workspaceDoc('integrationSessions/embedded-signup');
+  const messages = workspace.collection(`conversations/${id}/messages`);
+  const priorMessages = (await messages.get()).size;
+  const initialCalls = metaCalls;
+  await Promise.all([
+    registration.set({ envelope: { synthetic: true } }),
+    session.set({ phase: 'pending', synthetic: true }),
+    accountClaim.set({ ownerId: owner }),
+    encryptConnection(
+      { ...credentials, phoneNumberId: '888888888', businessAccountId: '876543219' },
+      other,
+      env.encryptionKey,
+    ).then((envelope) => otherDoc.set({ ownerId: other, ...envelope })),
+  ]);
+  const disconnect = (
+    phoneNumberId: string,
+    actor = owner,
+    requestOrigin = origin,
+    auth = true,
+    extra = {},
+  ) =>
+    handleWhatsAppProvider(
+      new Request(origin + '/api/whatsapp/provider', {
+        method: 'POST',
+        headers: {
+          origin: requestOrigin,
+          'Content-Type': 'application/json',
+          ...(auth ? { Authorization: 'Bearer ' + tokens[actor] } : {}),
+        },
+        body: JSON.stringify({ action: 'disconnect-meta', phoneNumberId, ...extra }),
+      }),
+      env,
+      transport,
+    );
+  assert.equal((await disconnect(connectedId, owner, origin, false)).status, 401);
+  assert.equal((await disconnect(connectedId, owner, 'https://untrusted.test')).status, 403);
+  assert.equal((await disconnect(connectedId, other)).status, 409);
+  assert.equal(
+    (await disconnect(connectedId, other, origin, true, { ownerId: owner })).status,
+    400,
+  );
+  assert.equal((await disconnect(credentials.phoneNumberId)).status, 409);
+  assert.equal((await ownerDoc.get()).exists, true);
+
+  const removed = await disconnect(connectedId);
+  assert.equal(removed.status, 200, await removed.clone().text());
+  const state = await removed.json();
+  assert.equal(state.mode, null);
+  assert.equal(state.locked, false);
+  assert.equal(state.phone, null);
+  for (const ref of [ownerDoc, registration, session, workspaceDoc('inboxStatus/webhook')])
+    assert.equal((await ref.get()).exists, false);
+  assert.equal((await accountClaim.get()).get('ownerId'), owner);
+  assert.equal((await otherDoc.get()).exists, true);
+  assert.equal((await workspaceDoc(`customers/${id}`).get()).exists, true);
+  assert.equal((await messages.get()).size, priorMessages);
+
+  const after = await (await handleAccountChat(request('/' + id), env, transport)).json();
+  assert.equal(after.configured, false);
+  assert.equal(after.messages.length, priorMessages);
+  const sent = await handleAccountChat(
+    request('/' + id + '/send', { text: 'Must not send', requestId: crypto.randomUUID() }),
+    env,
+    transport,
+  );
+  assert.equal(sent.status, 503);
+  assert.equal(metaCalls, initialCalls);
+  assert.equal(
+    (
+      await webhook(
+        {
+          messages: [
+            {
+              id: 'wamid.emulator.arrived-after-disconnect',
+              from: phone,
+              timestamp: String(Math.floor(Date.now() / 1000)),
+              type: 'text',
+              text: { body: 'Must not be recorded' },
+            },
+          ],
+        },
+        credentials.appSecret,
+        connectedId,
+      )
+    ).status,
+    404,
+  );
+  assert.equal((await messages.get()).size, priorMessages);
+  assert.equal((await disconnect(connectedId)).status, 200, 'retry is idempotent');
 });

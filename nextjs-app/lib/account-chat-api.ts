@@ -1,5 +1,5 @@
 import { readPersonalHistory, personalHistoryStatus } from './personal-history';
-import { providerDocument } from './whatsapp-provider';
+import { providerDocument, unchangedDocument } from './whatsapp-provider';
 import { personalStatus, sendPersonal, requestPersonalHistory } from './personal-whatsapp';
 import { personalMessageId } from './personal-events';
 import { parseAttachmentUpload, reserveAttachmentUpload } from './personal-attachment-send';
@@ -265,16 +265,20 @@ export class ChatStore {
     }
   }
 }
-export async function readChatConnection(store: ChatStore): Promise<ConnectionRecord | null> {
+export async function readChatConnectionEntry(store: ChatStore) {
   const document = await store.read(`bpl_whatsappConnections/${store.uid}`, true);
   if (!document) return null;
   if (!store.env.encryptionKey)
     throw new ChatError(503, 'Secure WhatsApp connection storage is unavailable.');
-  return decryptConnection(
+  const record = await decryptConnection(
     document.data as EncryptedConnection,
     store.uid,
     store.env.encryptionKey,
   );
+  return { document, record };
+}
+export async function readChatConnection(store: ChatStore): Promise<ConnectionRecord | null> {
+  return (await readChatConnectionEntry(store))?.record ?? null;
 }
 export function conversationFrom(record: Record<string, any>, id: string): ChatConversation {
   return {
@@ -483,10 +487,11 @@ export async function handleAccountChat(
       });
     }
     const personalState = personal ? await personalStatus(store) : null;
-    const connection =
+    const metaEntry =
       personal || (binding?.data.qrDisconnected && !binding.data.mode)
         ? null
-        : await readChatConnection(store);
+        : await readChatConnectionEntry(store);
+    const connection = metaEntry?.record ?? null;
     const webhookStatus =
       env.serviceAccountJson && !personal ? await store.read('inboxStatus/webhook') : null;
     const configuration = personal
@@ -851,6 +856,7 @@ export async function handleAccountChat(
       createdAt,
     };
     await store.commit([
+      ...(metaEntry ? [unchangedDocument(metaEntry.document)] : []),
       store.write(
         requestPath,
         {
@@ -901,31 +907,38 @@ export async function handleAccountChat(
           `https://graph.facebook.com/${version}/${connection!.phoneNumberId}/messages`,
         );
         url.searchParams.set('appsecret_proof', proof);
-        const response = await send(url, {
-          method: 'POST',
-          headers: {
-            Authorization: `Bearer ${connection!.accessToken}`,
-            'Content-Type': 'application/json',
-          },
-          body: JSON.stringify({
-            messaging_product: 'whatsapp',
-            recipient_type: 'individual',
-            to: conversation.phone,
-            type: 'text',
-            text: { preview_url: false, body: text },
-          }),
-          signal: AbortSignal.timeout(20000),
-        });
-        const result = await response.json();
-        if (!response.ok) {
-          invalidToken = [190, 102, 104].includes(Number(result.error?.code));
-          uncertain = response.status >= 500;
-          safeError = metaReplyError(Number(result.error?.code), uncertain);
-        } else if (typeof result.messages?.[0]?.id === 'string') metaId = result.messages[0].id;
-        else {
-          uncertain = true;
+        // Do not hand off a reply whose connection was removed or replaced while it was prepared.
+        const activeConnection = await store.read(`bpl_whatsappConnections/${uid}`, true);
+        if (activeConnection?.updateTime !== metaEntry!.document.updateTime) {
           safeError =
-            'Meta did not return a message ID. Acceptance is uncertain; do not automatically resend.';
+            'WhatsApp was disconnected or reconnected. Check the connection before sending.';
+        } else {
+          const response = await send(url, {
+            method: 'POST',
+            headers: {
+              Authorization: `Bearer ${connection!.accessToken}`,
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({
+              messaging_product: 'whatsapp',
+              recipient_type: 'individual',
+              to: conversation.phone,
+              type: 'text',
+              text: { preview_url: false, body: text },
+            }),
+            signal: AbortSignal.timeout(20000),
+          });
+          const result = await response.json();
+          if (!response.ok) {
+            invalidToken = [190, 102, 104].includes(Number(result.error?.code));
+            uncertain = response.status >= 500;
+            safeError = metaReplyError(Number(result.error?.code), uncertain);
+          } else if (typeof result.messages?.[0]?.id === 'string') metaId = result.messages[0].id;
+          else {
+            uncertain = true;
+            safeError =
+              'Meta did not return a message ID. Acceptance is uncertain; do not automatically resend.';
+          }
         }
       }
     } catch {

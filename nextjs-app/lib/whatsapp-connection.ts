@@ -1,6 +1,8 @@
 import { z } from 'zod';
 import { MetaTemplateError } from './meta-marketing-templates';
 
+export const embeddedSignupSessionPath = 'integrationSessions/embedded-signup';
+
 const id = z
   .string()
   .trim()
