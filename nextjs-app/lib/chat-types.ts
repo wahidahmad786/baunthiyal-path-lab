@@ -79,6 +79,7 @@ export type ChatInboxResponse = {
 export type ChatDetailResponse = {
   provider?: 'meta' | 'personal';
   revision?: string;
+  readRevision?: string;
   unchanged?: boolean;
   nextBefore?: string | null;
   historyClipped?: boolean;
@@ -104,3 +105,5 @@ export type ChatDetailResponse = {
   lastWebhookAt: string | null;
   truncated?: boolean;
 };
+
+export type ChatReadResponse = { success: true; unreadCount: number; stale?: true };

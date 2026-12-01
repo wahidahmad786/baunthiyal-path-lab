@@ -1,0 +1,80 @@
+.recorder {
+  margin: 8px 12px 0;
+  padding: 6px 10px 9px;
+  background: #f3f8ff;
+  border: 1px solid var(--line, #d4dfec);
+  border-radius: 10px;
+  color: var(--navy, #10213d);
+}
+.heading,
+.actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.heading {
+  justify-content: space-between;
+  font-size: 14px;
+}
+.actions {
+  flex-wrap: wrap;
+}
+.actions p {
+  flex: 1 1 120px;
+}
+.recorder p {
+  margin: 0 0 3px;
+  font-size: 13px;
+}
+.recorder [role='alert'] {
+  color: #9c2323;
+}
+.recorder button {
+  display: inline-flex;
+  justify-content: center;
+  align-items: center;
+  gap: 5px;
+  min-height: 38px;
+  padding: 0 9px;
+  border: 1px solid #b6c6d9;
+  border-radius: 8px;
+  background: #fff;
+  color: inherit;
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+.heading button {
+  min-width: 40px;
+  border-color: transparent;
+  background: transparent;
+}
+.recorder button:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+.recorder button:focus-visible {
+  outline: 2px solid var(--teal, #174fa8);
+  outline-offset: 2px;
+}
+.recording {
+  color: #9c2323;
+  font-weight: 650;
+}
+.recording::before {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  margin-right: 6px;
+  border-radius: 50%;
+  background: #b62525;
+  content: '';
+}
+@media (max-width: 690px) {
+  .recorder {
+    margin-inline: 8px;
+  }
+  .recorder button {
+    min-height: 44px;
+  }
+}

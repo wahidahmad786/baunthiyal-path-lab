@@ -5,22 +5,28 @@ import {
   AlertCircle,
   ArrowDown,
   ArrowLeft,
+  AudioLines,
   ChevronDown,
   ChevronUp,
   Check,
   CheckCheck,
   Clock3,
   ExternalLink,
+  FileText,
+  ImageIcon,
   ListFilter,
   LoaderCircle,
   MessageCircle,
+  Mic,
   Paperclip,
+  Phone,
   Plus,
   RefreshCw,
   Search,
   Send,
   Settings2,
   ShieldCheck,
+  Video,
   X,
   Zap,
 } from 'lucide-react';
@@ -32,6 +38,7 @@ import type {
   ChatMessageStatus,
   ChatInboxResponse,
   ChatDetailResponse,
+  ChatReadResponse,
 } from '@/lib/chat-types';
 import { labClientAuth } from '@/lib/client-auth';
 import { accountApi } from './ui';
@@ -40,8 +47,10 @@ import { findInboxMessages, matchesInboxContact } from '@/lib/inbox-navigation';
 import styles from './whatsapp-inbox.module.css';
 import TeamConversationTools, { workspacePath } from './team-conversation-tools';
 import WhatsAppNewChat from './whatsapp-new-chat';
+import InboxVoiceRecorder from './whatsapp-inbox-recorder';
 import {
   acceptedAttachmentFiles,
+  inboxAttachmentGroups,
   AttachmentDraftPreview,
   InboxAttachmentView,
   maxAttachmentCaption,
@@ -287,6 +296,10 @@ export default function WhatsAppInbox({
   const [quickReplyMode, setQuickReplyMode] = useState<'manual' | 'slash' | null>(null);
   const [attachmentDraft, setAttachmentDraft] = useState<AttachmentFile | null>(null);
   const [caption, setCaption] = useState('');
+  const [attachmentMenuOpen, setAttachmentMenuOpen] = useState(false);
+  const [recordingOpen, setRecordingOpen] = useState(false);
+  const attachmentMenu = useRef<HTMLDivElement>(null);
+  const attachmentMenuButton = useRef<HTMLButtonElement>(null);
   const fileInput = useRef<HTMLInputElement>(null);
   const captionInput = useRef<HTMLTextAreaElement>(null);
   const attachmentAttempt = useRef<{
@@ -491,6 +504,8 @@ export default function WhatsAppInbox({
     setSendError('');
     setText('');
     setQuickReplyMode(null);
+    setAttachmentMenuOpen(false);
+    setRecordingOpen(false);
     clearAttachment();
     sendAttempt.current = null;
     if (!selected) return;
@@ -633,7 +648,129 @@ export default function WhatsAppInbox({
     detail?.conversation.id === selected &&
     activeContact.id === selected &&
     !detailError;
-  const canAttach = personalConnection && canReply;
+  const canAttach = canReply;
+  const unreadCount = detail?.conversation.unreadCount || 0;
+  const readRevision = detail?.readRevision;
+  const detailId = detail?.conversation.id;
+  const lastSeenInboundAt = detail?.conversation.lastInboundAt;
+
+  useEffect(() => {
+    if (
+      !canWrite ||
+      !selected ||
+      detailId !== selected ||
+      !unreadCount ||
+      !readRevision ||
+      awayFromLatest
+    )
+      return;
+    const actor = labClientAuth().currentUser?.uid;
+    if (!actor) return;
+    let active = true;
+    let busy = false;
+    let attempts = 0;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const sameChat = () =>
+      active &&
+      selectedRef.current === selected &&
+      workspaceRef.current === workspace &&
+      labClientAuth().currentUser?.uid === actor;
+
+    const markSeen = async () => {
+      if (
+        !sameChat() ||
+        busy ||
+        document.visibilityState !== 'visible' ||
+        !scrollArea.current?.getClientRects().length
+      )
+        return;
+      busy = true;
+      attempts++;
+      try {
+        const result = await accountApi<ChatReadResponse>(
+          workspacePath(`account/inbox/${encodeURIComponent(selected)}/read`, workspace),
+          { revision: readRevision },
+        );
+        if (!sameChat() || !result.success) return;
+        if (result.stale) {
+          detailRevision.current = undefined;
+          void refreshDetail(selected, true);
+          return;
+        }
+        setDetail((current) =>
+          current?.conversation.id === selected && current.readRevision === readRevision
+            ? {
+                ...current,
+                conversation: { ...current.conversation, unreadCount: result.unreadCount },
+              }
+            : current,
+        );
+        setInbox(
+          (current) =>
+            current && {
+              ...current,
+              conversations: current.conversations.map((conversation) =>
+                conversation.id === selected && conversation.lastInboundAt === lastSeenInboundAt
+                  ? { ...conversation, unreadCount: result.unreadCount }
+                  : conversation,
+              ),
+            },
+        );
+        inboxRevision.current = undefined;
+        inboxRequest.current++;
+        inboxInFlight.current = false;
+        void refreshInbox();
+      } catch {
+        if (sameChat() && attempts < 3) timer = setTimeout(() => void markSeen(), 5000);
+      } finally {
+        busy = false;
+      }
+    };
+    function onVisible() {
+      if (document.visibilityState === 'visible') void markSeen();
+    }
+    void markSeen();
+    document.addEventListener('visibilitychange', onVisible);
+    return () => {
+      active = false;
+      if (timer !== undefined) clearTimeout(timer);
+      document.removeEventListener('visibilitychange', onVisible);
+    };
+  }, [
+    awayFromLatest,
+    canWrite,
+    detailId,
+    lastSeenInboundAt,
+    readRevision,
+    refreshDetail,
+    refreshInbox,
+    selected,
+    unreadCount,
+    workspace,
+  ]);
+
+  useEffect(() => {
+    if (!attachmentMenuOpen) return;
+    const outside = (event: PointerEvent) => {
+      if (
+        event.target instanceof Node &&
+        !attachmentMenu.current?.contains(event.target) &&
+        !attachmentMenuButton.current?.contains(event.target)
+      )
+        setAttachmentMenuOpen(false);
+    };
+    const escape = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return;
+      setAttachmentMenuOpen(false);
+      attachmentMenuButton.current?.focus();
+    };
+    document.addEventListener('pointerdown', outside);
+    document.addEventListener('keydown', escape);
+    return () => {
+      document.removeEventListener('pointerdown', outside);
+      document.removeEventListener('keydown', escape);
+    };
+  }, [attachmentMenuOpen]);
   const draftCanHaveCaption = attachmentDraft && attachmentDraft.kind !== 'audio';
   const reason = detail?.reason || inbox?.reason;
   const senderPhone = detail?.senderPhone || inbox?.senderPhone;
@@ -656,11 +793,15 @@ export default function WhatsAppInbox({
     if (fileInput.current) fileInput.current.value = '';
   }
 
-  function chooseAttachment(file?: File) {
+  function chooseAttachment(file?: File, recorded = false) {
     if (!file || !canAttach || sendInFlight.current) return;
     try {
-      const next = validateAttachmentFile(file);
-      setAttachmentDraft(next);
+      const next = validateAttachmentFile(file, personalConnection ? 'personal' : 'meta');
+      setAttachmentDraft({
+        ...next,
+        recordedVoice: recorded && file.type.split(';', 1)[0] === 'audio/ogg',
+      });
+      setRecordingOpen(false);
       setQuickReplyMode(null);
       if (next.kind === 'audio') setCaption('');
       attachmentAttempt.current = null;
@@ -729,6 +870,7 @@ export default function WhatsAppInbox({
           draft.file,
           value,
           requestId,
+          draft.recordedVoice,
         );
       } else {
         if (
@@ -1119,9 +1261,23 @@ export default function WhatsAppInbox({
                       (detailLoading ? 'Loading conversation…' : 'Conversation')}
                   </h3>
                 </div>
+                {activeContact &&
+                  /^\+?[0-9\s().-]{7,24}$/.test(activeContact.phone) &&
+                  /^\d{7,15}$/.test(activeContact.phone.replace(/\D/g, '')) && (
+                    <a
+                      className={styles.iconAction}
+                      href={chatLink(activeContact.phone)}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      aria-label="Open WhatsApp to call"
+                      title="Open WhatsApp to call from your selected WhatsApp account"
+                    >
+                      <Phone size={18} />
+                    </a>
+                  )}
                 {activeContact && (
                   <a
-                    className={styles.iconAction}
+                    className={`${styles.iconAction} ${styles.openChatLink}`}
                     href={chatLink(activeContact.phone, text.trim())}
                     target="_blank"
                     rel="noopener noreferrer"
@@ -1394,6 +1550,50 @@ export default function WhatsAppInbox({
                 </button>
               )}
               <div className={styles.composerDock}>
+                {attachmentMenuOpen && canAttach && (
+                  <div
+                    className={styles.attachmentMenu}
+                    ref={attachmentMenu}
+                    role="group"
+                    aria-label="WhatsApp attachment options"
+                    id="whatsapp-inbox-attachment-options"
+                  >
+                    {(
+                      [
+                        ['Photo', ImageIcon, 'image'],
+                        ['Video', Video, 'video'],
+                        ['Document', FileText, 'document'],
+                        ['Audio file', AudioLines, 'audio'],
+                      ] as const
+                    ).map(([label, Icon, kind]) => (
+                      <button
+                        type="button"
+                        key={kind}
+                        onClick={() => {
+                          const picker = fileInput.current;
+                          if (!picker) return;
+                          picker.accept = inboxAttachmentGroups(
+                            personalConnection ? 'personal' : 'meta',
+                          )[kind];
+                          setAttachmentMenuOpen(false);
+                          picker.click();
+                        }}
+                      >
+                        <Icon size={19} aria-hidden="true" /> {label}
+                      </button>
+                    ))}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAttachmentMenuOpen(false);
+                        setQuickReplyMode(null);
+                        setRecordingOpen(true);
+                      }}
+                    >
+                      <Mic size={19} aria-hidden="true" /> Record voice note
+                    </button>
+                  </div>
+                )}
                 {quickReplyMode && team && canWrite && !attachmentDraft && (
                   <InboxQuickReplies
                     key={(workspace || ownUid) + ':' + selected}
@@ -1448,6 +1648,17 @@ export default function WhatsAppInbox({
                       </span>
                     </div>
                   )}
+                  {recordingOpen && canAttach && !attachmentDraft && (
+                    <InboxVoiceRecorder
+                      key={(workspace || ownUid) + ':' + selected}
+                      disabled={sending}
+                      onRecorded={(file) => chooseAttachment(file, true)}
+                      onCancel={() => {
+                        setRecordingOpen(false);
+                        requestAnimationFrame(() => attachmentMenuButton.current?.focus());
+                      }}
+                    />
+                  )}
                   {attachmentDraft && (
                     <AttachmentDraftPreview
                       draft={attachmentDraft}
@@ -1459,7 +1670,7 @@ export default function WhatsAppInbox({
                     />
                   )}
                   <div className={styles.composerInput}>
-                    {personalConnection && canWrite && (
+                    {canWrite && (
                       <>
                         <input
                           ref={fileInput}
@@ -1475,16 +1686,27 @@ export default function WhatsAppInbox({
                         <button
                           type="button"
                           className={`${styles.iconAction} ${styles.attachButton}`}
-                          onClick={() => fileInput.current?.click()}
-                          disabled={!canAttach || sending}
+                          ref={attachmentMenuButton}
+                          onClick={() => {
+                            setQuickReplyMode(null);
+                            setRecordingOpen(false);
+                            setAttachmentMenuOpen((open) => !open);
+                          }}
+                          disabled={!canAttach || sending || !!attachmentDraft || recordingOpen}
                           aria-label="Attach a file"
-                          title="Attach a file (up to 16 MB)"
+                          aria-expanded={attachmentMenuOpen && canAttach}
+                          aria-controls={
+                            attachmentMenuOpen && canAttach
+                              ? 'whatsapp-inbox-attachment-options'
+                              : undefined
+                          }
+                          title="Attach a photo, video, document, or audio"
                         >
                           <Paperclip size={21} aria-hidden="true" />
                         </button>
                       </>
                     )}
-                    {canWrite && team && !attachmentDraft && (
+                    {canWrite && team && !attachmentDraft && !recordingOpen && (
                       <button
                         type="button"
                         className={`${styles.iconAction} ${styles.attachButton}`}
@@ -1494,6 +1716,7 @@ export default function WhatsAppInbox({
                         aria-expanded={!!quickReplyMode}
                         aria-controls={quickReplyMode ? 'whatsapp-quick-replies' : undefined}
                         onClick={() => {
+                          setAttachmentMenuOpen(false);
                           if (quickReplyMode) closeQuickReplies();
                           else setQuickReplyMode('manual');
                         }}
