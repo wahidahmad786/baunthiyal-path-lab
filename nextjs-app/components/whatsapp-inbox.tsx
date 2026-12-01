@@ -574,6 +574,13 @@ export default function WhatsAppInbox({
   const activeMatchId = matches[activeMatchIndex]?.id;
 
   useEffect(() => {
+    if (restoreScroll.current && scrollArea.current) {
+      const old = restoreScroll.current;
+      scrollArea.current.scrollTop = scrollArea.current.scrollHeight - old.height + old.top;
+      restoreScroll.current = null;
+    }
+  }, [olderMessages.length]);
+  useEffect(() => {
     if (!messageSearchOpen || !activeMatchId) return;
     const area = scrollArea.current;
     const item = currentMatchElement.current;
@@ -610,13 +617,6 @@ export default function WhatsAppInbox({
     if (area && followLatest.current && !activeMatchId) area.scrollTop = area.scrollHeight;
   }, [selected, latestMessage?.id, activeMatchId]);
 
-  useEffect(() => {
-    if (restoreScroll.current && scrollArea.current) {
-      const old = restoreScroll.current;
-      scrollArea.current.scrollTop = scrollArea.current.scrollHeight - old.height + old.top;
-      restoreScroll.current = null;
-    }
-  }, [olderMessages.length]);
   const personalConnection = (detail?.provider ?? inbox?.provider) === 'personal';
   const configured = detail?.configured ?? inbox?.configured ?? false;
   const canSync =
