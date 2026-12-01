@@ -167,6 +167,11 @@ export default function WhatsAppConnectionOptions({
             )}
           </div>
           <WhatsAppIntegration
+            onDisconnected={() => {
+              setChoice(null);
+              setNotice('Meta WhatsApp disconnected from this CRM. Your saved chats were kept.');
+              void request().catch((e) => setError(e.message));
+            }}
             onConnectionChange={(connected) => {
               onConnectionChange?.(connected);
               if (connected) void request().catch((e) => setError(e.message));

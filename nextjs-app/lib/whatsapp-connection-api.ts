@@ -81,11 +81,12 @@ export async function handleWhatsAppConnection(
     const providerStore = env.serviceAccountJson
       ? await ChatStore.open(env, uid, send, token, true)
       : null;
-    if (providerStore)
-      await requireMetaProvider(
-        providerStore,
-        request.method === 'POST' && !verificationTokenRequest,
-      );
+    const binding = providerStore
+      ? await requireMetaProvider(
+          providerStore,
+          request.method === 'POST' && !verificationTokenRequest,
+        )
+      : null;
     const url = `${env.firestoreOrigin || 'https://firestore.googleapis.com'}/v1/projects/${env.projectId}/databases/(default)/documents/bpl_whatsappConnections/${encodeURIComponent(uid)}`;
     const headers = { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' };
     const existing = await send(url, { headers, signal: AbortSignal.timeout(15000) });
@@ -202,7 +203,6 @@ export async function handleWhatsAppConnection(
       createdAt: { timestampValue: document?.fields.createdAt.timestampValue || timestamp },
       updatedAt: { timestampValue: timestamp },
     };
-    const binding = providerStore ? await requireMetaProvider(providerStore, true) : null;
     const bindingWrites =
       providerStore && binding
         ? [

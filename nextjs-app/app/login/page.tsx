@@ -8,13 +8,17 @@ import {
   signInWithPopup,
   signInWithEmailAndPassword,
   signOut,
-  setPersistence,
-  browserSessionPersistence,
   sendPasswordResetEmail,
   type User,
 } from 'firebase/auth';
 import { Field, Notice, Submit, api } from '@/components/ui';
-import { labClientAuth, clientAuthConfigured, previewOnly, signInError } from '@/lib/client-auth';
+import {
+  labClientAuth,
+  labClientAuthForSignIn,
+  clientAuthConfigured,
+  previewOnly,
+  signInError,
+} from '@/lib/client-auth';
 import { hasLabAdminAccess } from '@/lib/access';
 export default function Login() {
   const [email, setEmail] = useState('');
@@ -86,8 +90,7 @@ export default function Login() {
               setError('');
               setNotice('');
               try {
-                const auth = labClientAuth();
-                await setPersistence(auth, browserSessionPersistence);
+                const auth = await labClientAuthForSignIn();
                 const provider = new GoogleAuthProvider();
                 provider.setCustomParameters({ prompt: 'select_account' });
                 const credential = await signInWithPopup(auth, provider);
@@ -129,8 +132,7 @@ export default function Login() {
               setError('');
               setNotice('');
               try {
-                const auth = labClientAuth();
-                await setPersistence(auth, browserSessionPersistence);
+                const auth = await labClientAuthForSignIn();
                 const credential = await signInWithEmailAndPassword(auth, email.trim(), password);
                 await finishSignIn(credential.user);
               } catch (e) {

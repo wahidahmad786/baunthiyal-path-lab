@@ -6,13 +6,14 @@ import {
   conversationFrom,
   nextChatStatus,
   readChatBody,
-  readChatConnection,
+  readChatConnectionEntry,
   safeUid,
   type ChatDocument,
 } from './account-chat-api';
 import type { ChatEnvironment, ChatMessageStatus } from './chat-types';
 import { pendingEmbeddedChallenge } from './embedded-signup-api';
 import type { ConnectionRecord } from './whatsapp-connection';
+import { unchangedDocument } from './whatsapp-provider';
 
 function object(value: unknown): Record<string, any> | null {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
@@ -55,6 +56,7 @@ async function retryConflict(run: () => Promise<void>) {
 }
 async function saveInbound(
   store: ChatStore,
+  lease: ChatDocument,
   value: Record<string, any>,
   message: Record<string, any>,
   historical = false,
@@ -120,6 +122,7 @@ async function saveInbound(
       ...(!historical && latestInbound ? { lastInboundAt: createdAt } : {}),
     };
     const writes: unknown[] = [
+      unchangedDocument(lease),
       store.write(
         `conversations/${id}/messages/${messageId}`,
         {
@@ -176,6 +179,7 @@ async function saveInbound(
 }
 async function saveStatus(
   store: ChatStore,
+  lease: ChatDocument,
   event: Record<string, any>,
   phoneNumberId: string,
   echo?: Record<string, any>,
@@ -245,6 +249,7 @@ async function saveStatus(
     const latest =
       !current.lastMessageAt || Date.parse(createdAt) >= Date.parse(current.lastMessageAt);
     await store.commit([
+      unchangedDocument(lease),
       store.write(`conversations/${id}/messages/${messageId}`, message, existing),
       store.write(
         `conversations/${id}`,
@@ -266,7 +271,12 @@ async function saveStatus(
   });
 }
 
-async function saveContact(store: ChatStore, value: Record<string, any>, item: any) {
+async function saveContact(
+  store: ChatStore,
+  lease: ChatDocument,
+  value: Record<string, any>,
+  item: any,
+) {
   if (item?.type !== 'contact' || item.action !== 'add') return;
   const phone = String(item.contact?.phone_number || '').replace(/\D/g, '');
   if (!validPhone(phone)) return; // Phone-less business-scoped identities are not phone recipients.
@@ -278,6 +288,7 @@ async function saveContact(store: ChatStore, value: Record<string, any>, item: a
     ]);
     const current = conversationFrom(conversation?.data || { phone }, id);
     await store.commit([
+      unchangedDocument(lease),
       store.write(
         `conversations/${id}`,
         {
@@ -303,18 +314,20 @@ async function saveContact(store: ChatStore, value: Record<string, any>, item: a
 }
 async function saveBusinessAppChange(
   store: ChatStore,
+  lease: ChatDocument,
   connection: ConnectionRecord,
   field: string,
   value: Record<string, any>,
 ) {
   if (field === 'smb_app_state_sync') {
     for (const item of Array.isArray(value.state_sync) ? value.state_sync : [])
-      await saveContact(store, value, item);
+      await saveContact(store, lease, value, item);
   } else if (field === 'smb_message_echoes') {
     for (const item of Array.isArray(value.message_echoes) ? value.message_echoes : []) {
       if (!validPhone(item?.to) || item.from !== connection.phone.replace(/\D/g, '')) continue;
       await saveStatus(
         store,
+        lease,
         { id: item.id, timestamp: item.timestamp, recipient_id: item.to, status: 'sent' },
         connection.phoneNumberId,
         item,
@@ -327,7 +340,7 @@ async function saveBusinessAppChange(
         const phone = thread.id || thread.context?.wa_id;
         if (!validPhone(phone)) continue;
         for (const item of Array.isArray(thread.messages) ? thread.messages : []) {
-          if (item.from === phone) await saveInbound(store, value, item, true);
+          if (item.from === phone) await saveInbound(store, lease, value, item, true);
           else if (item.from === connection.phone.replace(/\D/g, '')) {
             const status = ['sent', 'delivered', 'read', 'failed'].includes(
               item.history_context?.status,
@@ -336,6 +349,7 @@ async function saveBusinessAppChange(
               : 'sent';
             await saveStatus(
               store,
+              lease,
               { id: item.id, timestamp: item.timestamp, recipient_id: phone, status },
               connection.phoneNumberId,
               item,
@@ -346,10 +360,15 @@ async function saveBusinessAppChange(
     }
   }
 }
-async function saveWebhookStatus(store: ChatStore, values: Record<string, unknown>) {
+async function saveWebhookStatus(
+  store: ChatStore,
+  lease: ChatDocument,
+  values: Record<string, unknown>,
+) {
   await retryConflict(async () => {
     const status = await store.read('inboxStatus/webhook');
     await store.commit([
+      unchangedDocument(lease),
       store.write(
         'inboxStatus/webhook',
         {
@@ -385,7 +404,8 @@ export async function handleWhatsAppWebhook(
     if (request.method === 'POST' && !/^sha256=[a-f0-9]{64}$/i.test(signature))
       throw new ChatError(403, 'Invalid callback signature.');
     const store = await ChatStore.open(env, uid, send, undefined, true);
-    const connection = await readChatConnection(store);
+    const connectionEntry = await readChatConnectionEntry(store);
+    const connection = connectionEntry?.record;
     if (
       request.method === 'GET' &&
       (!connection?.verifyToken ||
@@ -403,14 +423,15 @@ export async function handleWhatsAppWebhook(
           headers: { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store' },
         });
     }
-    if (!connection) throw new ChatError(404, 'Callback not found.');
+    if (!connectionEntry || !connection) throw new ChatError(404, 'Callback not found.');
+    const lease = connectionEntry.document;
     if (request.method === 'GET') {
       if (
         !connection.verifyToken ||
         !(await equalSecret(url.searchParams.get('hub.verify_token') || '', connection.verifyToken))
       )
         throw new ChatError(403, 'Invalid callback verification token.');
-      await saveWebhookStatus(store, {
+      await saveWebhookStatus(store, lease, {
         challengeAnsweredAt: new Date().toISOString(),
         phoneNumberId: connection.phoneNumberId,
       });
@@ -454,7 +475,7 @@ export async function handleWhatsAppWebhook(
             entry.id === connection.businessAccountId) &&
           ['PARTNER_REMOVED', 'ACCOUNT_OFFBOARDED'].includes(value.event)
         ) {
-          await saveWebhookStatus(store, {
+          await saveWebhookStatus(store, lease, {
             phoneNumberId: connection.phoneNumberId,
             disconnectedAt: new Date().toISOString(),
           });
@@ -465,7 +486,7 @@ export async function handleWhatsAppWebhook(
           ['history', 'smb_app_state_sync', 'smb_message_echoes'].includes(change?.field) &&
           value?.metadata?.phone_number_id === connection.phoneNumberId
         ) {
-          await saveBusinessAppChange(store, connection, change.field, value);
+          await saveBusinessAppChange(store, lease, connection, change.field, value);
           matchedSender = true;
           continue;
         }
@@ -486,19 +507,19 @@ export async function handleWhatsAppWebhook(
         for (const message of messages) {
           const item = object(message);
           if (!item) throw new ChatError(400, 'Invalid inbound message.');
-          await saveInbound(store, value, item);
+          await saveInbound(store, lease, value, item);
           processed++;
         }
         for (const status of statuses) {
           const item = object(status);
           if (!item) throw new ChatError(400, 'Invalid delivery receipt.');
-          await saveStatus(store, item, connection.phoneNumberId);
+          await saveStatus(store, lease, item, connection.phoneNumberId);
           processed++;
         }
       }
     }
     if (matchedSender)
-      await saveWebhookStatus(store, {
+      await saveWebhookStatus(store, lease, {
         lastSignedEventAt: new Date().toISOString(),
         phoneNumberId: connection.phoneNumberId,
       });

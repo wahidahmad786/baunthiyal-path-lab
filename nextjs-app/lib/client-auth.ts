@@ -1,9 +1,43 @@
 'use client';
 import { getApps, initializeApp } from 'firebase/app';
-import { getAuth } from 'firebase/auth';
+import {
+  browserLocalPersistence,
+  browserSessionPersistence,
+  getAuth,
+  setPersistence,
+  type Auth,
+} from 'firebase/auth';
 
 export const previewOnly = process.env.NEXT_PUBLIC_UI_PREVIEW === 'true';
 export const clientAuthConfigured = !!process.env.NEXT_PUBLIC_FIREBASE_API_KEY;
+
+export function isMobileAuthClient(
+  client: Pick<Navigator, 'userAgent' | 'platform' | 'maxTouchPoints'>,
+) {
+  return (
+    /Android|iPhone|iPad|iPod/i.test(client.userAgent) ||
+    (client.platform === 'MacIntel' && client.maxTouchPoints > 1)
+  );
+}
+
+const mobileRestoration = new WeakMap<Auth, Promise<void>>();
+let durableStorageAvailable: boolean | undefined;
+
+function useDurableMobileAuth() {
+  if (typeof window === 'undefined' || !isMobileAuthClient(window.navigator)) return false;
+  if (durableStorageAvailable === undefined) {
+    try {
+      // Probe capability before Firebase moves a saved session. Never store credentials here.
+      const key = 'bpl.auth.persistence-check';
+      window.localStorage.setItem(key, '1');
+      window.localStorage.removeItem(key);
+      durableStorageAvailable = true;
+    } catch {
+      durableStorageAvailable = false;
+    }
+  }
+  return durableStorageAvailable;
+}
 
 export function labClientAuth() {
   const app =
@@ -16,7 +50,33 @@ export function labClientAuth() {
       },
       'bpl-client',
     );
-  return getAuth(app);
+  const auth = getAuth(app);
+  if (useDurableMobileAuth() && !mobileRestoration.has(auth)) {
+    // Upgrade a still-open mobile session after Firebase restores it.
+    // Cleared sessions cannot be restored and need one normal sign-in.
+    const restore = auth
+      .authStateReady()
+      .then(async () => {
+        if (auth.currentUser?.emailVerified) await setPersistence(auth, browserLocalPersistence);
+      })
+      .catch(() => {
+        // A persistence failure must not prevent the current page opening.
+      });
+    mobileRestoration.set(auth, restore);
+  }
+  return auth;
+}
+
+export async function labClientAuthForSignIn() {
+  const auth = labClientAuth();
+  await mobileRestoration.get(auth);
+  if (typeof window !== 'undefined' && isMobileAuthClient(window.navigator)) {
+    if (useDurableMobileAuth()) await setPersistence(auth, browserLocalPersistence);
+    // If localStorage is blocked, let Firebase use its available browser storage.
+  } else {
+    await setPersistence(auth, browserSessionPersistence);
+  }
+  return auth;
 }
 
 export function signInError(error: unknown): string {
