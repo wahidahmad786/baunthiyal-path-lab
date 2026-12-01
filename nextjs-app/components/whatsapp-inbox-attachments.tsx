@@ -79,8 +79,31 @@ const supportedTypes: Record<string, SendableKind> = {
   'application/vnd.openxmlformats-officedocument.presentationml.presentation': 'document',
 };
 
-export type AttachmentFile = { file: File; kind: SendableKind };
-export function validateAttachmentFile(file: File): AttachmentFile {
+type AttachmentProvider = 'personal' | 'meta';
+const personalOnly = new Set(['.wav', '.csv']);
+
+export function inboxAttachmentGroups(provider: AttachmentProvider) {
+  const files = Object.entries(acceptedFiles).filter(
+    ([suffix]) => provider === 'personal' || !personalOnly.has(suffix),
+  );
+  const group = (kind: SendableKind) =>
+    files
+      .filter(([, value]) => kind === value)
+      .map(([suffix]) => suffix)
+      .join(',');
+  return {
+    image: group('image'),
+    video: group('video'),
+    audio: group('audio'),
+    document: group('document'),
+  };
+}
+
+export type AttachmentFile = { file: File; kind: SendableKind; recordedVoice?: boolean };
+export function validateAttachmentFile(
+  file: File,
+  provider: AttachmentProvider = 'personal',
+): AttachmentFile {
   if (!file.size) throw new Error('This file is empty. Choose another file.');
   if (file.size > maxUploadBytes) throw new Error('Choose a file up to 16 MB.');
   const mime = file.type.split(';', 1)[0].toLowerCase();
@@ -91,6 +114,14 @@ export function validateAttachmentFile(file: File): AttachmentFile {
   const mimeKind = supportedTypes[mime];
   if (!kind || (mime && mime !== 'application/octet-stream' && mimeKind !== kind))
     throw new Error('Choose a supported photo, MP4 video, audio file, PDF, text or Office file.');
+  if (provider === 'meta' && personalOnly.has(suffix)) {
+    throw new Error(
+      'This format is not supported by the Meta connection. Choose MP3 or M4A audio, or a PDF or Excel document.',
+    );
+  }
+  if (provider === 'meta' && kind === 'image' && file.size > 5 * 1024 * 1024) {
+    throw new Error('Choose a photo up to 5 MB.');
+  }
   return { file, kind };
 }
 
@@ -152,6 +183,7 @@ export async function uploadInboxAttachment(
   file: File,
   caption: string,
   requestId: string,
+  recordedVoice = false,
 ) {
   const user = labClientAuth().currentUser;
   if (!user) throw new Error('Please sign in again before sending this file.');
@@ -159,6 +191,7 @@ export async function uploadInboxAttachment(
   body.set('file', file);
   body.set('caption', caption);
   body.set('requestId', requestId);
+  if (recordedVoice) body.set('voice', 'true');
   const response = await fetch(path, {
     method: 'POST',
     headers: { Authorization: 'Bearer ' + (await user.getIdToken()) },
@@ -368,14 +401,14 @@ export function AttachmentDraftPreview({
   const { file, kind } = draft;
   const [preview, setPreview] = useState<{ file: File; url: string } | null>(null);
   useEffect(() => {
-    if (kind !== 'image' || !MIME_IMAGE.test(file.type)) return;
+    if (kind === 'document' || !mediaMime(kind, file.type)) return;
     const url = URL.createObjectURL(file);
     setPreview({ file, url });
     return () => URL.revokeObjectURL(url);
   }, [file, kind]);
   return (
     <div className={styles.attachmentDraft}>
-      {preview?.file === file ? (
+      {kind === 'image' && preview?.file === file ? (
         <img src={preview.url} alt="" />
       ) : (
         <Paperclip size={21} aria-hidden="true" />
@@ -387,6 +420,27 @@ export function AttachmentDraftPreview({
             ? `${Math.max(1, Math.round(file.size / 1024))} KB`
             : `${(file.size / (1024 * 1024)).toFixed(1)} MB`}
         </small>
+        {preview?.file === file && kind === 'audio' && (
+          <audio
+            className={styles.draftPlayback}
+            src={preview.url}
+            controls
+            preload="metadata"
+            aria-label={
+              draft.recordedVoice ? 'Play voice note before sending' : 'Play audio before sending'
+            }
+          />
+        )}
+        {preview?.file === file && kind === 'video' && (
+          <video
+            className={styles.draftPlayback}
+            src={preview.url}
+            controls
+            preload="metadata"
+            playsInline
+            aria-label="Preview video before sending"
+          />
+        )}
       </div>
       <button
         type="button"

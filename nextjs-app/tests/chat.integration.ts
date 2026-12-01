@@ -508,3 +508,120 @@ test('only the workspace owner can remove the targeted Meta connection, preservi
   assert.equal((await messages.get()).size, priorMessages);
   assert.equal((await disconnect(connectedId)).status, 200, 'retry is idempotent');
 });
+
+test('unread badges persist as cleared only for a current snapshot and writable workspace', async () => {
+  const readId = 'a'.repeat(32);
+  const workspace = db().collection('bpl_customerWorkspaces').doc(owner);
+  const conversation = workspace.collection('conversations').doc(readId);
+  await conversation.set({
+    ownerId: owner,
+    customerId: readId,
+    customerName: 'Read badge fixture',
+    phone,
+    unreadCount: 2,
+    lastMessageAt: new Date(),
+  });
+  const getDetail = async () =>
+    (await handleAccountChat(request('/' + readId), env, transport)).json();
+  const initial = await getDetail();
+  assert.equal(initial.conversation.unreadCount, 2);
+  assert.match(initial.readRevision, /^\d{4}-/);
+  const poll = (revision: string, tail = '', actor = owner, send = transport) =>
+    handleAccountChat(request('/' + readId + '/read' + tail, { revision }, actor), env, send);
+
+  assert.equal(
+    (await handleAccountChat(request('/' + readId + '/read', {}), env, transport)).status,
+    400,
+  );
+  assert.equal((await poll(initial.readRevision, '', other)).status, 404);
+  assert.equal((await poll(initial.readRevision, '?workspace=' + owner, other)).status, 403);
+  const member = workspace.collection('teamMembers').doc(other);
+  await member.set({ email: other + '@example.test', role: 'viewer', active: true });
+  const viewerDetail = await (
+    await handleAccountChat(
+      request('/' + readId + '?workspace=' + owner, undefined, other),
+      env,
+      transport,
+    )
+  ).json();
+  assert.equal(viewerDetail.conversation.unreadCount, 2);
+  assert.equal(viewerDetail.readRevision, undefined);
+  assert.equal((await poll(initial.readRevision, '?workspace=' + owner, other)).status, 403);
+
+  await conversation.update({ unreadCount: 3 });
+  assert.deepEqual(await (await poll(initial.readRevision)).json(), {
+    success: true,
+    stale: true,
+    unreadCount: 3,
+  });
+  assert.equal((await conversation.get()).data()?.unreadCount, 3);
+
+  const current = await getDetail();
+  let injected = false;
+  // Model a fresh inbound update after the mark-read request checks its revision but before its commit.
+  const racing = (async (url, init) => {
+    if (!injected && String(url).endsWith('documents:commit')) {
+      const write = JSON.parse(String(init?.body)).writes[0];
+      if (write.updateMask?.fieldPaths?.includes('unreadCount')) {
+        injected = true;
+        await conversation.update({ unreadCount: 4 });
+      }
+    }
+    return transport(url, init);
+  }) as typeof fetch;
+  assert.deepEqual(await (await poll(current.readRevision, '', owner, racing)).json(), {
+    success: true,
+    stale: true,
+    unreadCount: 4,
+  });
+  assert.equal(injected, true);
+
+  await member.update({ role: 'staff' });
+  const latest = await getDetail();
+  assert.deepEqual(await (await poll(latest.readRevision, '?workspace=' + owner, other)).json(), {
+    success: true,
+    unreadCount: 0,
+  });
+  assert.equal((await getDetail()).conversation.unreadCount, 0);
+  const list = await (await handleAccountChat(request(), env, transport)).json();
+  assert.equal(list.conversations.find((row: { id: string }) => row.id === readId).unreadCount, 0);
+  assert.deepEqual(await (await poll(latest.readRevision)).json(), {
+    success: true,
+    unreadCount: 0,
+  });
+});
+
+test('marking a linked chat read invalidates the QR inbox snapshot', async () => {
+  const readId = 'b'.repeat(32);
+  const workspace = db().collection('bpl_customerWorkspaces').doc(other);
+  await workspace.collection('whatsappProvider').doc('current').set({
+    ownerId: other,
+    mode: 'personal',
+    locked: false,
+  });
+  await workspace.collection('conversations').doc(readId).set({
+    ownerId: other,
+    customerId: readId,
+    customerName: 'Linked read fixture',
+    phone,
+    provider: 'personal',
+    unreadCount: 2,
+    lastMessageAt: new Date(),
+  });
+  const inbox = async (tail = '', data?: unknown) =>
+    (await handleAccountChat(request(tail, data, other), env, transport)).json();
+  const initial = await inbox();
+  const detail = await inbox('/' + readId);
+  assert.equal(initial.provider, 'personal');
+  assert.equal(detail.conversation.unreadCount, 2);
+  assert.match(detail.readRevision, /^\d{4}-/);
+  assert.equal((await inbox('?revision=' + encodeURIComponent(initial.revision))).unchanged, true);
+  assert.deepEqual(await inbox('/' + readId + '/read', { revision: detail.readRevision }), {
+    success: true,
+    unreadCount: 0,
+  });
+  const fresh = await inbox('?revision=' + encodeURIComponent(initial.revision));
+  assert.notEqual(fresh.revision, initial.revision);
+  assert.equal(fresh.unchanged, undefined);
+  assert.equal(fresh.conversations.find((row: { id: string }) => row.id === readId).unreadCount, 0);
+});

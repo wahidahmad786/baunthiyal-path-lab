@@ -14,6 +14,8 @@ import type { ChatEnvironment, ChatMessageStatus } from './chat-types';
 import { pendingEmbeddedChallenge } from './embedded-signup-api';
 import type { ConnectionRecord } from './whatsapp-connection';
 import { unchangedDocument } from './whatsapp-provider';
+import { metaInboundAttachment } from './meta-chat-media';
+import { attachmentLabel } from './personal-image';
 
 function object(value: unknown): Record<string, any> | null {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
@@ -72,9 +74,11 @@ async function saveInbound(
   const messageId = `meta-${await chatHash(message.id)}`;
   const createdAt = providerTime(message.timestamp);
   const textMessage = message.type === 'text' && typeof message.text?.body === 'string';
+  const media = historical ? undefined : metaInboundAttachment(message);
   const text = textMessage
     ? message.text.body.slice(0, 4096)
-    : `[${String(message.type || 'Unsupported').slice(0, 50)} message received in WhatsApp]`;
+    : (media?.caption ??
+      `[${String(message.type || 'Unsupported').slice(0, 50)} message received in WhatsApp]`);
   await retryConflict(async () => {
     const [existing, conversationDoc, customer] = await Promise.all([
       store.read(`conversations/${id}/messages/${messageId}`),
@@ -115,7 +119,9 @@ async function saveInbound(
       ...(latest
         ? {
             lastMessageAt: createdAt,
-            lastMessagePreview: text.slice(0, 240),
+            lastMessagePreview: (
+              text || (media ? attachmentLabel(media.attachment.kind) : '')
+            ).slice(0, 240),
             lastMessageStatus: 'received',
           }
         : {}),
@@ -130,7 +136,20 @@ async function saveInbound(
           id: messageId,
           metaId: message.id,
           direction: 'inbound',
-          type: textMessage ? 'text' : 'unsupported',
+          type: textMessage
+            ? 'text'
+            : media
+              ? media.attachment.kind === 'image'
+                ? 'image'
+                : 'attachment'
+              : 'unsupported',
+          ...(media
+            ? {
+                attachment: media.attachment,
+                providerMediaId: media.providerMediaId,
+                attachmentPhoneNumberId: value.metadata.phone_number_id,
+              }
+            : {}),
           text,
           status: 'received',
           createdAt,
@@ -228,12 +247,14 @@ async function saveStatus(
           : 'unsupported'
         : existing?.data.type || 'unsupported',
       text:
-        (echo
-          ? typeof echo.text?.body === 'string'
-            ? echo.text.body.slice(0, 4096)
-            : `[${String(echo.type || 'Unsupported').slice(0, 50)} message sent in WhatsApp Business app]`
-          : existing?.data.text) ||
-        '[Outbound message status received from Meta; content is not available]',
+        !echo && existing?.data.attachment && typeof existing.data.text === 'string'
+          ? existing.data.text
+          : (echo
+              ? typeof echo.text?.body === 'string'
+                ? echo.text.body.slice(0, 4096)
+                : `[${String(echo.type || 'Unsupported').slice(0, 50)} message sent in WhatsApp Business app]`
+              : existing?.data.text) ||
+            '[Outbound message status received from Meta; content is not available]',
       status,
       createdAt,
       providerAt,
@@ -259,7 +280,10 @@ async function saveStatus(
           phoneNumberId,
           ...(latest
             ? {
-                lastMessagePreview: String(message.text).slice(0, 240),
+                lastMessagePreview: (String(message.text) || current.lastMessagePreview).slice(
+                  0,
+                  240,
+                ),
                 lastMessageAt: createdAt,
                 lastMessageStatus: status,
               }

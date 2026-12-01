@@ -1,5 +1,5 @@
 import { readPersonalHistory, personalHistoryStatus } from './personal-history';
-import { providerDocument, unchangedDocument } from './whatsapp-provider';
+import { providerDocument, providerPath, unchangedDocument } from './whatsapp-provider';
 import { personalStatus, sendPersonal, requestPersonalHistory } from './personal-whatsapp';
 import { personalMessageId } from './personal-events';
 import { parseAttachmentUpload, reserveAttachmentUpload } from './personal-attachment-send';
@@ -15,6 +15,13 @@ import { normalizePhone } from './domain';
 import { allowedRequestOrigin } from './request-origin';
 import { metaTestSender, replyBlockFor } from './chat-reply-state';
 import { metaReplyError } from './meta-reply-error';
+import { MetaGraphError } from './meta-client';
+import {
+  downloadMetaAttachment,
+  metaAttachmentMessage,
+  uploadMetaAttachment,
+  validateMetaAttachment,
+} from './meta-chat-media';
 import {
   decryptConnection,
   type ConnectionRecord,
@@ -30,6 +37,7 @@ import type {
   ChatInboxResponse,
   ChatMessage,
   ChatMessageStatus,
+  ChatReadResponse,
 } from './chat-types';
 
 export class ChatError extends Error {
@@ -387,7 +395,7 @@ export async function verifyUser(request: Request, env: ChatEnvironment, send: t
   };
 }
 export async function readChatBody(
-  request: Request,
+  request: Pick<Request, 'body' | 'headers'>,
   maximum: number,
 ): Promise<Uint8Array<ArrayBuffer>> {
   if (Number(request.headers.get('content-length')) > maximum)
@@ -417,6 +425,49 @@ export async function readChatBody(
 const sendInput = z
   .object({ text: z.string().trim().min(1).max(4096), requestId: z.string().uuid() })
   .strict();
+const readInput = z.object({ revision: z.string().datetime() }).strict();
+
+async function markChatRead(request: Request, store: ChatStore, id: string) {
+  if (!store.env.serviceAccountJson)
+    throw new ChatError(503, 'The inbox service is not configured.', 'INBOX_NOT_ACTIVATED');
+
+  const parsed = readInput.safeParse(
+    JSON.parse(new TextDecoder().decode(await readChatBody(request, 1024))),
+  );
+  if (!parsed.success)
+    throw new ChatError(400, 'Open the latest conversation before marking it read.');
+
+  const conversationPath = `conversations/${id}`;
+  const [existing, provider] = await Promise.all([
+    store.read(conversationPath),
+    store.read(providerPath),
+  ]);
+  if (!existing) throw new ChatError(404, 'This customer is not in your inbox.');
+  const unreadCount = conversationFrom(existing.data, id).unreadCount;
+  const response = (result: ChatReadResponse) => chatJson(result);
+  if (!unreadCount) return response({ success: true, unreadCount: 0 });
+  if (existing.updateTime !== parsed.data.revision)
+    return response({ success: true, stale: true, unreadCount });
+
+  try {
+    await store.commit([
+      store.write(conversationPath, { unreadCount: 0 }, existing, ['unreadCount']),
+      ...(provider?.data.mode === 'personal'
+        ? [store.write('inboxStatus/personalRevision', { at: new Date().toISOString() }, undefined)]
+        : []),
+    ]);
+  } catch (error) {
+    if (!(error instanceof ChatError && error.code === 'CONFLICT')) throw error;
+    const latest = await store.read(conversationPath);
+    if (!latest) throw new ChatError(404, 'This customer is not in your inbox.');
+    return response({
+      success: true,
+      stale: true,
+      unreadCount: conversationFrom(latest.data, id).unreadCount,
+    });
+  }
+  return response({ success: true, unreadCount: 0 });
+}
 
 export async function handleAccountChat(
   request: Request,
@@ -434,9 +485,12 @@ export async function handleAccountChat(
     const uid = store.uid;
     if (request.method === 'POST' && !canWrite)
       throw new ChatError(403, 'This team role has read-only access.');
+    const path = new URL(request.url).pathname.replace(/\/$/, '');
+    const readMatch = path.match(/^\/api\/account\/inbox\/([a-f0-9]{32})\/read$/);
+    if (readMatch && request.method === 'POST')
+      return await markChatRead(request, store, readMatch[1]);
     const binding = env.serviceAccountJson ? await providerDocument(store) : null;
     const personal = binding?.data.mode === 'personal';
-    const path = new URL(request.url).pathname.replace(/\/$/, '');
     const mediaMatch = path.match(
       /^\/api\/account\/inbox\/([a-f0-9]{32})\/messages\/(personal-[a-f0-9]{64})\/(attachment|image)$/,
     );
@@ -492,6 +546,50 @@ export async function handleAccountChat(
         ? null
         : await readChatConnectionEntry(store);
     const connection = metaEntry?.record ?? null;
+    const metaMediaMatch = path.match(
+      /^\/api\/account\/inbox\/([a-f0-9]{32})\/messages\/(meta-[a-f0-9]{64})\/(attachment|image)$/,
+    );
+    if (request.method === 'GET' && metaMediaMatch) {
+      const [, chatId, messageId, variant] = metaMediaMatch;
+      if (!connection || !metaEntry) throw new ChatError(404, 'Attachment unavailable.');
+      const [saved, owningChat] = await Promise.all([
+        store.read(`conversations/${chatId}/messages/${messageId}`),
+        store.read(`conversations/${chatId}`),
+      ]);
+      const attachment = attachmentFromRecord(saved?.data.attachment);
+      const mediaId = saved?.data.providerMediaId;
+      if (
+        saved?.data.ownerId !== uid ||
+        owningChat?.data.ownerId !== uid ||
+        owningChat.data.phoneNumberId !== connection.phoneNumberId ||
+        saved?.data.attachmentPhoneNumberId !== connection.phoneNumberId ||
+        !attachment?.available ||
+        typeof mediaId !== 'string' ||
+        (variant === 'image' && attachment.kind !== 'image')
+      )
+        throw new ChatError(404, 'Attachment unavailable.');
+      const loaded = await downloadMetaAttachment(
+        connection,
+        env.graphVersion || 'v23.0',
+        mediaId,
+        attachment.kind,
+        send,
+        request.signal,
+        async () =>
+          (await store.read(`bpl_whatsappConnections/${uid}`, true))?.updateTime ===
+          metaEntry.document.updateTime,
+      );
+      if (!loaded) throw new ChatError(404, 'Attachment unavailable.');
+      return new Response(loaded.bytes, {
+        headers: {
+          'Content-Type': loaded.mime,
+          'Cache-Control': 'private, no-store',
+          'Cross-Origin-Resource-Policy': 'same-origin',
+          'X-Content-Type-Options': 'nosniff',
+          ...(attachment.kind === 'document' ? { 'Content-Disposition': 'attachment' } : {}),
+        },
+      });
+    }
     const webhookStatus =
       env.serviceAccountJson && !personal ? await store.read('inboxStatus/webhook') : null;
     const configuration = personal
@@ -746,6 +844,9 @@ export async function handleAccountChat(
         canWrite,
         conversation,
         messages: visible.reverse(),
+        ...(existing && !before && canWrite && env.serviceAccountJson
+          ? { readRevision: existing.updateTime }
+          : {}),
         ...(personal ? { nextBefore, historyClipped: history.clipped, revision } : {}),
         recorded: visible.length > 0,
         windowOpen,
@@ -761,31 +862,9 @@ export async function handleAccountChat(
       return chatJson(result);
     }
     if (request.method !== 'POST') return chatJson({ error: 'Method not allowed' }, 405);
-    if (match[2] === 'read') {
-      if (existing && env.serviceAccountJson)
-        await store.commit([
-          store.write(`conversations/${id}`, { unreadCount: 0 }, existing, ['unreadCount']),
-          ...(personal
-            ? [
-                store.write(
-                  'inboxStatus/personalRevision',
-                  { at: new Date().toISOString() },
-                  undefined,
-                ),
-              ]
-            : []),
-        ]);
-      return chatJson({ success: true });
-    }
     const sendingAttachment = match[2] === 'send-attachment';
     if (!sendingAttachment && match[2] !== 'send')
       throw new ChatError(404, 'Inbox route not found');
-    if (sendingAttachment && !personal)
-      throw new ChatError(
-        409,
-        'Attachments can only be sent from linked WhatsApp in this inbox.',
-        'ATTACHMENT_PROVIDER_UNSUPPORTED',
-      );
     if (!configuration.configured)
       throw new ChatError(503, configuration.reason!, 'INBOX_NOT_ACTIVATED');
     if (
@@ -800,6 +879,7 @@ export async function handleAccountChat(
       );
     if (sendingAttachment) releaseUpload = reserveAttachmentUpload();
     const upload = sendingAttachment ? await parseAttachmentUpload(request) : undefined;
+    if (upload && !personal) validateMetaAttachment(upload);
     const parsed = upload
       ? { success: true as const, data: { text: upload.caption, requestId: upload.requestId } }
       : sendInput.safeParse(
@@ -812,7 +892,12 @@ export async function handleAccountChat(
       );
     const { text, requestId } = parsed.data;
     const attachment = upload
-      ? { kind: upload.kind, mime: upload.mime, name: upload.name, available: false }
+      ? {
+          kind: upload.voice ? ('voice' as const) : upload.kind,
+          mime: upload.mime,
+          name: upload.name,
+          available: false,
+        }
       : undefined;
     const messageType = attachment
       ? attachment.kind === 'image'
@@ -877,6 +962,7 @@ export async function handleAccountChat(
       ),
     ]);
     let metaId = '';
+    let uploadedMediaId = '';
     let safeError = '';
     let invalidToken = false;
     let uncertain = false;
@@ -913,31 +999,61 @@ export async function handleAccountChat(
           safeError =
             'WhatsApp was disconnected or reconnected. Check the connection before sending.';
         } else {
-          const response = await send(url, {
-            method: 'POST',
-            headers: {
-              Authorization: `Bearer ${connection!.accessToken}`,
-              'Content-Type': 'application/json',
-            },
-            body: JSON.stringify({
-              messaging_product: 'whatsapp',
-              recipient_type: 'individual',
-              to: conversation.phone,
-              type: 'text',
-              text: { preview_url: false, body: text },
-            }),
-            signal: AbortSignal.timeout(20000),
-          });
-          const result = await response.json();
-          if (!response.ok) {
-            invalidToken = [190, 102, 104].includes(Number(result.error?.code));
-            uncertain = response.status >= 500;
-            safeError = metaReplyError(Number(result.error?.code), uncertain);
-          } else if (typeof result.messages?.[0]?.id === 'string') metaId = result.messages[0].id;
-          else {
-            uncertain = true;
-            safeError =
-              'Meta did not return a message ID. Acceptance is uncertain; do not automatically resend.';
+          if (upload) {
+            try {
+              uploadedMediaId = await uploadMetaAttachment(
+                connection!,
+                version,
+                proof,
+                upload,
+                send,
+              );
+            } catch (error) {
+              const code = error instanceof MetaGraphError ? error.code : 0;
+              invalidToken = [190, 102, 104].includes(code);
+              safeError = invalidToken
+                ? metaReplyError(code, false)
+                : 'Meta could not upload this attachment. No message was sent. Check the file format or try again later.';
+            }
+            if (uploadedMediaId) {
+              const stillActive = await store.read(`bpl_whatsappConnections/${uid}`, true);
+              if (stillActive?.updateTime !== metaEntry!.document.updateTime)
+                safeError =
+                  'WhatsApp was disconnected or reconnected during upload. No message was sent.';
+              else if (!chatWindowOpen(conversation.lastInboundAt))
+                safeError =
+                  'The 24-hour API reply window expired during upload. No message was sent.';
+            }
+          }
+          if (!safeError) {
+            const response = await send(url, {
+              method: 'POST',
+              redirect: 'error',
+              headers: {
+                Authorization: `Bearer ${connection!.accessToken}`,
+                'Content-Type': 'application/json',
+              },
+              body: JSON.stringify({
+                messaging_product: 'whatsapp',
+                recipient_type: 'individual',
+                to: conversation.phone,
+                ...(upload
+                  ? metaAttachmentMessage(upload, uploadedMediaId)
+                  : { type: 'text', text: { preview_url: false, body: text } }),
+              }),
+              signal: AbortSignal.timeout(20000),
+            });
+            const result = await response.json();
+            if (!response.ok) {
+              invalidToken = [190, 102, 104].includes(Number(result.error?.code));
+              uncertain = response.status >= 500;
+              safeError = metaReplyError(Number(result.error?.code), uncertain);
+            } else if (typeof result.messages?.[0]?.id === 'string') metaId = result.messages[0].id;
+            else {
+              uncertain = true;
+              safeError =
+                'Meta did not return a message ID. Acceptance is uncertain; do not automatically resend.';
+            }
           }
         }
       }
@@ -984,9 +1100,11 @@ export async function handleAccountChat(
         type: messageType,
         ...(attachment
           ? {
-              attachment: observed
-                ? messageFrom(observed.data, messageId).attachment || attachment
-                : attachment,
+              attachment: uploadedMediaId
+                ? { ...attachment, available: true }
+                : observed
+                  ? messageFrom(observed.data, messageId).attachment || attachment
+                  : attachment,
             }
           : {}),
         ...(attachment?.kind === 'image' && observed?.data.imageAvailable === true
@@ -1025,7 +1143,16 @@ export async function handleAccountChat(
         await store.commit([
           store.write(
             `conversations/${id}/messages/${messageId}`,
-            { ...accepted, ownerId: uid },
+            {
+              ...accepted,
+              ownerId: uid,
+              ...(uploadedMediaId
+                ? {
+                    providerMediaId: uploadedMediaId,
+                    attachmentPhoneNumberId: connection!.phoneNumberId,
+                  }
+                : {}),
+            },
             observed,
           ),
           store.write(`conversations/${id}`, summary, latestConversation),

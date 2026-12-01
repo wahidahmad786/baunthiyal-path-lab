@@ -90,7 +90,23 @@ export type UploadAttachment = {
   caption: string;
   requestId: string;
   fingerprint: string;
+  voice?: true;
 };
+
+// The Opus identification header is the first packet of the Ogg logical stream.
+export function isMonoOggOpus(bytes: Buffer) {
+  if (bytes.length < 47 || !matches(bytes, 'ogg') || bytes[4] !== 0 || (bytes[5] & 3) !== 2)
+    return false;
+  const count = bytes[26];
+  const header = 27 + count;
+  return (
+    count > 0 &&
+    bytes[27] >= 19 &&
+    bytes.length >= header + 19 &&
+    bytes.toString('ascii', header, header + 8) === 'OpusHead' &&
+    bytes[header + 9] === 1
+  );
+}
 
 export async function parseAttachmentUpload(request: Request): Promise<UploadAttachment> {
   const contentType = request.headers.get('content-type') || '';
@@ -104,15 +120,18 @@ export async function parseAttachmentUpload(request: Request): Promise<UploadAtt
     throw new ChatError(400, 'The attachment upload could not be read.');
   }
   if (
-    [...data.keys()].some((key) => !['file', 'caption', 'requestId'].includes(key)) ||
+    [...data.keys()].some((key) => !['file', 'caption', 'requestId', 'voice'].includes(key)) ||
     data.getAll('file').length !== 1 ||
     data.getAll('caption').length > 1 ||
-    data.getAll('requestId').length !== 1
+    data.getAll('requestId').length !== 1 ||
+    data.getAll('voice').length > 1
   )
     throw new ChatError(400, 'Send one attachment at a time.');
   const file = data.get('file');
   const caption = data.get('caption') ?? '';
   const requestId = uuid.safeParse(data.get('requestId'));
+  const voice = data.get('voice');
+  if (voice !== null && voice !== 'true') throw new ChatError(400, 'Invalid voice-note option.');
   if (
     !(file instanceof File) ||
     typeof caption !== 'string' ||
@@ -139,10 +158,12 @@ export async function parseAttachmentUpload(request: Request): Promise<UploadAtt
       415,
       'This file type is not supported or the file content does not match its extension.',
     );
+  if (voice && (spec.mime !== 'audio/ogg' || !isMonoOggOpus(bytes)))
+    throw new ChatError(415, 'Voice notes must be recorded as mono Ogg/Opus audio.');
   if (spec.kind === 'audio' && caption.trim())
     throw new ChatError(400, 'Send audio without a caption. You can send the text separately.');
   const fingerprint = createHash('sha256')
-    .update(JSON.stringify([spec.kind, spec.mime, name, caption]))
+    .update(JSON.stringify([spec.kind, spec.mime, name, caption, ...(voice ? [true] : [])]))
     .update(bytes)
     .digest('hex');
   return {
@@ -153,6 +174,7 @@ export async function parseAttachmentUpload(request: Request): Promise<UploadAtt
     caption: caption.trim(),
     requestId: requestId.data,
     fingerprint,
+    ...(voice ? { voice: true } : {}),
   };
 }
 
@@ -160,7 +182,8 @@ export function whatsappAttachmentContent(upload: UploadAttachment): AnyMessageC
   const { bytes, mime: mimetype, caption, name } = upload;
   if (upload.kind === 'image') return { image: bytes, mimetype, caption };
   if (upload.kind === 'video') return { video: bytes, mimetype, caption };
-  if (upload.kind === 'audio') return { audio: bytes, mimetype };
+  if (upload.kind === 'audio')
+    return { audio: bytes, mimetype, ...(upload.voice ? { ptt: true } : {}) };
   return { document: bytes, mimetype, fileName: name, caption };
 }
 
