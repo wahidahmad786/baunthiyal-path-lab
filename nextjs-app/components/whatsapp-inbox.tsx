@@ -3,7 +3,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
+  ArrowDown,
   ArrowLeft,
+  ChevronDown,
+  ChevronUp,
   Check,
   CheckCheck,
   Clock3,
@@ -18,6 +21,7 @@ import {
   Send,
   Settings2,
   ShieldCheck,
+  X,
   Zap,
 } from 'lucide-react';
 import { startVisiblePolling } from '@/lib/visible-polling';
@@ -32,6 +36,7 @@ import type {
 import { labClientAuth } from '@/lib/client-auth';
 import { accountApi } from './ui';
 import { replyBlockFor } from '@/lib/chat-reply-state';
+import { findInboxMessages, matchesInboxContact } from '@/lib/inbox-navigation';
 import styles from './whatsapp-inbox.module.css';
 import TeamConversationTools, { workspacePath } from './team-conversation-tools';
 import WhatsAppNewChat from './whatsapp-new-chat';
@@ -262,6 +267,14 @@ export default function WhatsAppInbox({
   const isOwnWorkspace = !workspace || workspace === ownUid;
   const [selected, setSelected] = useState<string | null>(selectedCustomerId || null);
   const [query, setQuery] = useState('');
+  const [unreadOnly, setUnreadOnly] = useState(false);
+  const [messageSearchOpen, setMessageSearchOpen] = useState(false);
+  const [messageQuery, setMessageQuery] = useState('');
+  const [matchIndex, setMatchIndex] = useState(0);
+  const [awayFromLatest, setAwayFromLatest] = useState(false);
+  const messageSearchInput = useRef<HTMLInputElement>(null);
+  const messageSearchButton = useRef<HTMLButtonElement>(null);
+  const currentMatchElement = useRef<HTMLElement>(null);
   const [showFilters, setShowFilters] = useState(false);
   const [inbox, setInbox] = useState<InboxResponse | null>(null);
   const [detail, setDetail] = useState<ConversationResponse | null>(null);
@@ -331,6 +344,7 @@ export default function WhatsAppInbox({
     setSelected(null);
     onSelect?.(null);
     setQuery('');
+    setUnreadOnly(false);
     setShowFilters(false);
     setNewChat(false);
     setSyncError('');
@@ -464,6 +478,10 @@ export default function WhatsAppInbox({
     detailRevision.current = undefined;
     followLatest.current = true;
     restoreScroll.current = null;
+    setAwayFromLatest(false);
+    setMessageSearchOpen(false);
+    setMessageQuery('');
+    setMatchIndex(0);
     setDetail(null);
     setOlderMessages([]);
     setOlderBefore(null);
@@ -518,18 +536,18 @@ export default function WhatsAppInbox({
       });
   }, [customers, inbox?.conversations, inbox?.metadata, isOwnWorkspace, team?.contacts]);
   const filteredContacts = useMemo(() => {
-    const needle = query.trim().toLowerCase();
     const labelNeedle = labelFilter.trim().toLowerCase();
     return contacts.filter(
       (contact) =>
-        (!needle || `${contact.name} ${contact.phone}`.toLowerCase().includes(needle)) &&
+        matchesInboxContact(contact.name, contact.phone, query) &&
+        (!unreadOnly || (contact.conversation?.unreadCount || 0) > 0) &&
         (assignmentFilter !== 'mine' || contact.meta?.assignedTo === ownUid) &&
         (assignmentFilter !== 'open' || contact.meta?.status === 'open') &&
         (assignmentFilter !== 'resolved' || contact.meta?.status === 'resolved') &&
         (!labelNeedle ||
           contact.meta?.labels.some((label) => label.toLowerCase().includes(labelNeedle))),
     );
-  }, [contacts, query, assignmentFilter, ownUid, labelFilter]);
+  }, [contacts, query, unreadOnly, assignmentFilter, ownUid, labelFilter]);
   const contact = contacts.find((item) => item.id === selected);
   const activeContact: Contact | null =
     contact ||
@@ -542,16 +560,18 @@ export default function WhatsAppInbox({
         }
       : null);
   const messages = useMemo(() => {
+    if (!selected || detail?.conversation.id !== selected) return [];
     const byId = new Map<string, ChatMessage>();
     for (const message of olderMessages) byId.set(message.id, message);
     for (const message of detail?.messages || []) byId.set(message.id, message);
     return [...byId.values()].sort((a, b) => parsedTime(a.createdAt) - parsedTime(b.createdAt));
-  }, [detail?.messages, olderMessages]);
-  const latestMessage = messages.at(-1);
-  useEffect(() => {
-    const area = scrollArea.current;
-    if (area && followLatest.current) area.scrollTop = area.scrollHeight;
-  }, [selected, latestMessage?.id]);
+  }, [detail, selected, olderMessages]);
+  const matches = useMemo(
+    () => (messageSearchOpen ? findInboxMessages(messages, messageQuery) : []),
+    [messages, messageSearchOpen, messageQuery],
+  );
+  const activeMatchIndex = Math.min(matchIndex, Math.max(0, matches.length - 1));
+  const activeMatchId = matches[activeMatchIndex]?.id;
 
   useEffect(() => {
     if (restoreScroll.current && scrollArea.current) {
@@ -560,6 +580,43 @@ export default function WhatsAppInbox({
       restoreScroll.current = null;
     }
   }, [olderMessages.length]);
+  useEffect(() => {
+    if (!messageSearchOpen || !activeMatchId) return;
+    const area = scrollArea.current;
+    const item = currentMatchElement.current;
+    if (!area || !item) return;
+    followLatest.current = false;
+    const viewport = area.getBoundingClientRect();
+    const bubble = item.getBoundingClientRect();
+    area.scrollTop += bubble.top - viewport.top - (viewport.height - bubble.height) / 2;
+    setAwayFromLatest(area.scrollHeight - area.scrollTop - area.clientHeight >= 80);
+  }, [activeMatchId, messageSearchOpen]);
+
+  function closeMessageSearch() {
+    setMessageSearchOpen(false);
+    setMessageQuery('');
+    setMatchIndex(0);
+    messageSearchButton.current?.focus();
+  }
+
+  function jumpToLatest() {
+    const area = scrollArea.current;
+    if (!area) return;
+    followLatest.current = true;
+    setMessageSearchOpen(false);
+    setMessageQuery('');
+    setMatchIndex(0);
+    area.scrollTop = area.scrollHeight;
+    setAwayFromLatest(false);
+    area.focus({ preventScroll: true });
+  }
+
+  const latestMessage = messages.at(-1);
+  useEffect(() => {
+    const area = scrollArea.current;
+    if (area && followLatest.current && !activeMatchId) area.scrollTop = area.scrollHeight;
+  }, [selected, latestMessage?.id, activeMatchId]);
+
   const personalConnection = (detail?.provider ?? inbox?.provider) === 'personal';
   const configured = detail?.configured ?? inbox?.configured ?? false;
   const canSync =
@@ -919,6 +976,14 @@ export default function WhatsAppInbox({
               onChange={(event) => setQuery(event.target.value)}
             />
           </label>
+          <div className={styles.threadViews} role="group" aria-label="Chat views">
+            <button type="button" aria-pressed={!unreadOnly} onClick={() => setUnreadOnly(false)}>
+              All
+            </button>
+            <button type="button" aria-pressed={unreadOnly} onClick={() => setUnreadOnly(true)}>
+              Unread
+            </button>
+          </div>
           <div id="whatsapp-chat-filters" className={styles.filters} hidden={!showFilters}>
             <select
               aria-label="Filter conversations"
@@ -1000,13 +1065,21 @@ export default function WhatsAppInbox({
             ) : (
               <div className={styles.smallEmpty}>
                 <MessageCircle size={26} />
-                <strong>{query ? 'No matching customers' : 'Your conversations start here'}</strong>
+                <strong>
+                  {query
+                    ? 'No matching customers'
+                    : unreadOnly
+                      ? 'No unread chats'
+                      : 'Your conversations start here'}
+                </strong>
                 <p>
                   {query
                     ? 'Try another name or phone number.'
-                    : personalConnection
-                      ? 'Sync chats from your phone, or use + to start a conversation with a WhatsApp number.'
-                      : 'Registered customers and incoming API conversations will appear here.'}
+                    : unreadOnly
+                      ? 'New unread messages will appear here.'
+                      : personalConnection
+                        ? 'Sync chats from your phone, or use + to start a conversation with a WhatsApp number.'
+                        : 'Registered customers and incoming API conversations will appear here.'}
                 </p>
               </div>
             )}
@@ -1058,6 +1131,26 @@ export default function WhatsAppInbox({
                     <ExternalLink size={18} />
                   </a>
                 )}
+                {activeContact && (
+                  <button
+                    type="button"
+                    ref={messageSearchButton}
+                    className={styles.iconAction}
+                    aria-expanded={messageSearchOpen}
+                    aria-controls={messageSearchOpen ? 'whatsapp-in-chat-search' : undefined}
+                    aria-label="Search in this chat"
+                    title="Search in this chat"
+                    onClick={() => {
+                      if (messageSearchOpen) closeMessageSearch();
+                      else {
+                        setMessageSearchOpen(true);
+                        requestAnimationFrame(() => messageSearchInput.current?.focus());
+                      }
+                    }}
+                  >
+                    <Search size={18} />
+                  </button>
+                )}
                 {team && activeContact && (
                   <TeamConversationTools
                     key={(workspace || ownUid) + ':' + selected}
@@ -1078,13 +1171,85 @@ export default function WhatsAppInbox({
                   />
                 )}
               </header>
+              {messageSearchOpen && (
+                <div
+                  className={styles.messageSearch}
+                  id="whatsapp-in-chat-search"
+                  role="search"
+                  aria-label="Search loaded messages"
+                  onKeyDown={(event) => {
+                    if (event.key === 'Escape') closeMessageSearch();
+                  }}
+                >
+                  <input
+                    ref={messageSearchInput}
+                    type="search"
+                    aria-label="Search loaded messages in this chat"
+                    placeholder="Search messages"
+                    value={messageQuery}
+                    onChange={(event) => {
+                      setMessageQuery(event.target.value);
+                      setMatchIndex(0);
+                    }}
+                    onKeyDown={(event) => {
+                      if (event.key !== 'Enter' || matches.length < 2) return;
+                      event.preventDefault();
+                      setMatchIndex(
+                        (activeMatchIndex + (event.shiftKey ? -1 : 1) + matches.length) %
+                          matches.length,
+                      );
+                    }}
+                  />
+                  <span className={styles.matchCount} role="status">
+                    {messageQuery.trim()
+                      ? matches.length
+                        ? `${activeMatchIndex + 1} of ${matches.length}`
+                        : 'No matches'
+                      : 'Loaded history'}
+                  </span>
+                  <button
+                    type="button"
+                    className={styles.iconAction}
+                    disabled={matches.length < 2}
+                    aria-label="Older match"
+                    title="Older match"
+                    onClick={() => setMatchIndex((activeMatchIndex + 1) % matches.length)}
+                  >
+                    <ChevronUp size={18} />
+                  </button>
+                  <button
+                    type="button"
+                    className={styles.iconAction}
+                    disabled={matches.length < 2}
+                    aria-label="Newer match"
+                    title="Newer match"
+                    onClick={() =>
+                      setMatchIndex((activeMatchIndex + matches.length - 1) % matches.length)
+                    }
+                  >
+                    <ChevronDown size={18} />
+                  </button>
+                  <button
+                    type="button"
+                    className={styles.iconAction}
+                    aria-label="Close message search"
+                    title="Close message search"
+                    onClick={closeMessageSearch}
+                  >
+                    <X size={18} />
+                  </button>
+                </div>
+              )}
               <div
                 className={styles.messages}
+                tabIndex={0}
                 ref={scrollArea}
                 onScroll={(event) => {
                   const target = event.currentTarget;
-                  followLatest.current =
+                  const nearLatest =
                     target.scrollHeight - target.scrollTop - target.clientHeight < 80;
+                  followLatest.current = nearLatest;
+                  setAwayFromLatest(!nearLatest);
                 }}
                 role="log"
                 aria-label="Recorded WhatsApp messages"
@@ -1133,7 +1298,13 @@ export default function WhatsAppInbox({
                         <div
                           className={`${styles.messageRow} ${message.direction === 'outbound' ? styles.outbound : styles.inbound}`}
                         >
-                          <article className={styles.bubble}>
+                          <article
+                            ref={message.id === activeMatchId ? currentMatchElement : undefined}
+                            className={`${styles.bubble} ${message.id === activeMatchId ? styles.currentMatch : ''}`}
+                            data-inbox-search-match={
+                              message.id === activeMatchId ? 'current' : undefined
+                            }
+                          >
                             {attachment && (
                               <InboxAttachmentView
                                 attachment={attachment}
@@ -1211,6 +1382,17 @@ export default function WhatsAppInbox({
                   )
                 )}
               </div>
+              {awayFromLatest && messages.length > 0 && (
+                <button
+                  type="button"
+                  className={`${styles.iconAction} ${styles.jumpLatest}`}
+                  onClick={jumpToLatest}
+                  aria-label="Jump to latest message"
+                  title="Jump to latest message"
+                >
+                  <ArrowDown size={20} />
+                </button>
+              )}
               <div className={styles.composerDock}>
                 {quickReplyMode && team && canWrite && !attachmentDraft && (
                   <InboxQuickReplies
