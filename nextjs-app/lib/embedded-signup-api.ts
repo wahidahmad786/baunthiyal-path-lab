@@ -108,6 +108,7 @@ async function graph(
   for (const [key, value] of Object.entries(query || {})) url.searchParams.set(key, value);
   const response = await send(url, {
     method: data ? 'POST' : 'GET',
+    redirect: 'error',
     headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
     ...(data ? { body: JSON.stringify(data) } : {}),
     signal: AbortSignal.timeout(18000),
@@ -344,7 +345,7 @@ export async function handleEmbeddedSignup(
       send,
       undefined,
       {
-        fields: 'id,display_phone_number,verified_name,is_on_biz_app,platform_type',
+        fields: 'id,display_phone_number,verified_name,is_on_biz_app,platform_type,status',
         limit: '100',
         appsecret_proof: appProof,
       },
@@ -355,25 +356,44 @@ export async function handleEmbeddedSignup(
       : phones.length === 1
         ? phones[0]
         : null;
-    if (!phone)
+    const displayPhone = String(phone?.display_phone_number || '').replace(/\D/g, '');
+    if (!phone || !idPattern.test(phone.id) || !/^[1-9]\d{9,14}$/.test(displayPhone))
       throw new ChatError(
         409,
         'Select one WhatsApp phone number in Meta and finish the connection.',
       );
     const coexistence = phone.is_on_biz_app === true;
+    if (input.event === 'FINISH_WHATSAPP_BUSINESS_APP_ONBOARDING' && !coexistence)
+      throw new ChatError(
+        409,
+        'Meta has not confirmed that this number is connected to the WhatsApp Business app. Finish approval in the app and try again.',
+        'META_BUSINESS_APP_NOT_CONFIRMED',
+      );
     if (coexistence && !status.coexistence)
       throw new ChatError(
         409,
         'Business app onboarding is awaiting the portal owner’s Coexistence setup.',
       );
+    const connectionDoc = await store.read(`bpl_whatsappConnections/${identity.uid}`, true);
+    const existing = connectionDoc
+      ? await decryptConnection(
+          connectionDoc.data as EncryptedConnection,
+          identity.uid,
+          env.encryptionKey,
+        )
+      : null;
+    const sameCallback =
+      existing?.connectionMethod === 'embedded_signup' &&
+      existing.appId === env.metaAppId &&
+      existing.businessAccountId === input.wabaId;
     const record: ConnectionRecord = {
       appId: env.metaAppId!,
       appSecret: env.metaAppSecret!,
       accessToken,
-      phone: '+' + String(phone.display_phone_number).replace(/\D/g, ''),
+      phone: '+' + displayPhone,
       phoneNumberId: phone.id,
       businessAccountId: input.wabaId,
-      verifyToken: random(),
+      verifyToken: (sameCallback && existing.verifyToken) || random(),
       verifiedAt: at(),
       verifiedName: String(phone.verified_name || ''),
       connectionMethod: 'embedded_signup',
@@ -381,7 +401,6 @@ export async function handleEmbeddedSignup(
       dataAccessExpiresAt: expiry(info.data_access_expires_at),
       coexistence,
     };
-    const connectionDoc = await store.read(`bpl_whatsappConnections/${identity.uid}`, true);
     await claimWhatsAppAccount(store, input.wabaId);
     const registrationPath = `integrationSecrets/registration-${phone.id}`;
     const registration = !coexistence ? await store.read(registrationPath) : null;
@@ -394,7 +413,11 @@ export async function handleEmbeddedSignup(
       if (prior.phoneNumberId === phone.id && prior.registrationPin)
         record.registrationPin = prior.registrationPin;
     }
-    if (!coexistence && phone.platform_type !== 'CLOUD_API') {
+    // A newly verified number can already target Cloud API and still need registration.
+    if (
+      !coexistence &&
+      (phone.platform_type !== 'CLOUD_API' || ['PENDING', 'DISCONNECTED'].includes(phone.status))
+    ) {
       const pin =
         record.registrationPin ||
         String(crypto.getRandomValues(new Uint32Array(1))[0] % 1000000).padStart(6, '0');
@@ -453,12 +476,40 @@ export async function handleEmbeddedSignup(
         409,
         'Meta has not accepted the webhook subscription. Reconnect after checking the portal callback.',
       );
-    const finalSession = await store.read(sessionPath);
+    let subscriptionVerifiedAt: string | null = null;
+    const sessionAfterSubscription = await store.read(sessionPath);
+    if (!sessionAfterSubscription?.data.challengeAnsweredAt) {
+      // Meta can keep an already verified callback without repeating its GET challenge.
+      const subscriptions = await graph(
+        env,
+        `${input.wabaId}/subscribed_apps`,
+        accessToken,
+        send,
+        undefined,
+        { appsecret_proof: appProof },
+      );
+      if (
+        !Array.isArray(subscriptions.data) ||
+        !subscriptions.data.some(
+          (item: any) =>
+            item?.whatsapp_business_api_data?.id === record.appId &&
+            item.override_callback_uri === callback,
+        )
+      )
+        throw new ChatError(
+          409,
+          'Meta has not verified the account callback yet. Please reconnect.',
+        );
+      subscriptionVerifiedAt = at();
+    }
+    const finalSession = subscriptionVerifiedAt
+      ? await store.read(sessionPath)
+      : sessionAfterSubscription;
     if (
-      !finalSession?.data.challengeAnsweredAt ||
+      finalSession?.data.phase !== 'finalizing' ||
       finalSession.data.stateHash !== (await chatHash(input.sessionId))
     )
-      throw new ChatError(409, 'Meta has not verified the account callback yet. Please reconnect.');
+      throw new ChatError(409, 'Another connection session started. Please reconnect.');
     await store.commit([
       store.write(
         providerPath,
@@ -490,7 +541,9 @@ export async function handleEmbeddedSignup(
         {
           ownerId: identity.uid,
           phoneNumberId: record.phoneNumberId,
-          challengeAnsweredAt: finalSession.data.challengeAnsweredAt,
+          ...(finalSession.data.challengeAnsweredAt
+            ? { challengeAnsweredAt: finalSession.data.challengeAnsweredAt }
+            : { subscriptionVerifiedAt }),
         },
         undefined,
       ),

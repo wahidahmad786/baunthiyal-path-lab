@@ -139,7 +139,7 @@ export default function WhatsAppConnect({
       if (mounted.current) setBusy('');
     }
   }
-  function connect() {
+  function connect(coexistence: boolean) {
     if (!status?.ready || !prepared || !window.FB) return;
     if (prepared.expires <= Date.now() || labClientAuth().currentUser?.uid !== prepared.uid) {
       setPrepared(null);
@@ -198,6 +198,10 @@ export default function WhatsAppConnect({
         return fail(
           'Meta could not complete onboarding. Check your business account eligibility and try again.',
         );
+      if (result === 'missing-phone')
+        return fail(
+          'Meta returned a business account without a phone number. Connect again and select a number.',
+        );
       if (result) {
         assets = result;
         void finish();
@@ -205,9 +209,7 @@ export default function WhatsAppConnect({
     };
     const timeout = setTimeout(
       () =>
-        fail(
-          'Meta login has not completed. Finish the Meta popup, then prepare a new session if needed.',
-        ),
+        !completing && fail('Meta login timed out. Close the popup and prepare a new connection.'),
       10 * 60000,
     );
     window.addEventListener('message', listener);
@@ -235,7 +237,7 @@ export default function WhatsAppConnect({
           override_default_response_type: true,
           extras: {
             setup: {},
-            ...(status.coexistence ? { featureType: 'whatsapp_business_app_onboarding' } : {}),
+            ...(coexistence ? { featureType: 'whatsapp_business_app_onboarding' } : {}),
           },
         },
       );
@@ -287,8 +289,9 @@ export default function WhatsAppConnect({
       )}
       {status?.coexistence && (
         <p>
-          Choose your existing WhatsApp Business app number in Meta to keep using the mobile app.
-          Meta decides eligibility.
+          To keep using a number in the WhatsApp Business mobile app, choose{' '}
+          <strong>Connect from the Business app</strong>. Meta checks whether the number is
+          eligible.
         </p>
       )}
       {status && !status.ready && (
@@ -302,10 +305,29 @@ export default function WhatsAppConnect({
       {notice && <Notice>{notice}</Notice>}
       <div className="inline-actions">
         {status?.ready && prepared ? (
-          <button className="button primary" type="button" disabled={!!busy} onClick={connect}>
-            {busy ? <LoaderCircle size={17} className="spin" /> : <MessageCircle size={17} />}
-            {saved ? 'Reconnect WhatsApp' : 'Connect WhatsApp'}
-          </button>
+          <>
+            <button
+              className="button primary"
+              type="button"
+              disabled={!!busy}
+              onClick={() => connect(false)}
+            >
+              {busy ? <LoaderCircle size={17} className="spin" /> : <MessageCircle size={17} />}
+              {saved && !saved.coexistence ? 'Reconnect WhatsApp' : 'Connect WhatsApp'}
+            </button>
+            {status.coexistence && (
+              <button
+                className="button secondary"
+                type="button"
+                disabled={!!busy}
+                onClick={() => connect(true)}
+              >
+                {saved?.coexistence
+                  ? 'Reconnect from the Business app'
+                  : 'Connect from the Business app'}
+              </button>
+            )}
+          </>
         ) : status?.ready || error ? (
           <button
             type="button"

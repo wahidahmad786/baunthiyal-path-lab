@@ -339,7 +339,11 @@ function inboxConfiguration(
     env.webhookPublicReady === true &&
     !!webhookUrl &&
     webhookStatus?.phoneNumberId === connection?.phoneNumberId &&
-    !!(webhookStatus?.challengeAnsweredAt || webhookStatus?.lastSignedEventAt);
+    !!(
+      webhookStatus?.challengeAnsweredAt ||
+      webhookStatus?.subscriptionVerifiedAt ||
+      webhookStatus?.lastSignedEventAt
+    );
   const reason = !env.serviceAccountJson
     ? 'Live inbox sending is not activated. You can still open the customer in WhatsApp.'
     : webhookStatus?.disconnectedAt

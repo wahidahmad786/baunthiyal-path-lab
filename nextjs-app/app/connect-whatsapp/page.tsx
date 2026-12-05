@@ -83,7 +83,8 @@ export default function ConnectWhatsAppPage() {
             <ol>
               <li>Sign in with Google.</li>
               <li>
-                Choose Connect WhatsApp and follow Meta’s prompts to select and verify your number.
+                Sign in to Meta with your business account, then select and verify your WhatsApp
+                number.
               </li>
               <li>Open your inbox after the number is connected.</li>
             </ol>

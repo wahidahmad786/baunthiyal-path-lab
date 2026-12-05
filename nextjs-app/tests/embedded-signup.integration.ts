@@ -31,8 +31,11 @@ let selected = {
   type: 'SYSTEM_USER',
   scopeValid: true,
   subscriptionFails: false,
+  subscriptionSkipsChallenge: false,
 };
 const calls: string[] = [];
+const subscribedCallbacks = new Map<string, string>();
+const replies: { phoneId: string; authorization: string | null; to: string }[] = [];
 const send = (async (input, init) => {
   const url = new URL(String(input));
   if (url.hostname === 'oauth2.googleapis.com')
@@ -65,7 +68,8 @@ const send = (async (input, init) => {
           display_phone_number: '+' + selected.phone,
           verified_name: 'Test lab',
           is_on_biz_app: selected.coex,
-          platform_type: selected.registered ? 'CLOUD_API' : 'NOT_REGISTERED',
+          platform_type: 'CLOUD_API',
+          status: selected.registered ? 'CONNECTED' : 'PENDING',
         },
       ],
     });
@@ -76,13 +80,32 @@ const send = (async (input, init) => {
   }
   if (url.pathname.endsWith('/smb_app_data'))
     return Response.json({ request_id: 'synthetic-sync-request' });
+  if (url.pathname.endsWith('/messages') && init?.method === 'POST') {
+    replies.push({
+      phoneId: url.pathname.split('/').at(-2)!,
+      authorization: new Headers(init.headers).get('Authorization'),
+      to: JSON.parse(String(init.body)).to,
+    });
+    return Response.json({ messages: [{ id: `wamid.fixture.reply.${replies.length}` }] });
+  }
   if (url.pathname.endsWith('/subscribed_apps')) {
+    if (init?.method === 'GET')
+      return Response.json({
+        data: [
+          {
+            whatsapp_business_api_data: { id: selected.appId },
+            override_callback_uri: subscribedCallbacks.get(url.pathname),
+          },
+        ],
+      });
     if (selected.subscriptionFails)
       return Response.json(
         { error: { code: 200, message: 'emulator-sensitive-provider-message' } },
         { status: 400 },
       );
     const data = JSON.parse(String(init?.body));
+    subscribedCallbacks.set(url.pathname, data.override_callback_uri);
+    if (selected.subscriptionSkipsChallenge) return Response.json({ success: true });
     const callback = new URL(data.override_callback_uri);
     callback.searchParams.set('hub.mode', 'subscribe');
     callback.searchParams.set('hub.verify_token', data.verify_token);
@@ -141,12 +164,18 @@ async function readConnection(uid = users[0]) {
   const document = await db().doc(`bpl_whatsappConnections/${uid}`).get();
   return decryptConnection(document.data() as any, uid, env.encryptionKey);
 }
-async function callback(uid: string, field: string, value: any, badSignature = false) {
+async function callback(
+  uid: string,
+  field: string,
+  value: any,
+  badSignature = false,
+  wabaId = selected.waba,
+) {
   const body = JSON.stringify({
     object: 'whatsapp_business_account',
     entry: [
       {
-        id: selected.waba,
+        id: wabaId,
         changes: [{ field, value: { metadata: { phone_number_id: selected.phoneId }, ...value } }],
       },
     ],
@@ -365,7 +394,13 @@ test('separate Google owners can connect separate numbers; Coexistence skips der
   );
 });
 test('reconnecting a Business app number does not repeat its one-time synchronization', async () => {
+  const prior = await readConnection(users[1]);
+  selected.subscriptionSkipsChallenge = true;
   assert.equal((await complete(users[1])).status, 200);
+  selected.subscriptionSkipsChallenge = false;
+  assert.equal((await readConnection(users[1])).verifyToken, prior.verifyToken);
+  const webhook = await db().doc(`bpl_customerWorkspaces/${users[1]}/inboxStatus/webhook`).get();
+  assert.ok(webhook.data()?.subscriptionVerifiedAt);
   assert.equal(calls.filter((x) => x.endsWith('/smb_app_data')).length, 2);
   assert.equal(
     (await handleEmbeddedSignup(request('/start', users[1], {}), env, send)).status,
@@ -498,4 +533,63 @@ test('new Cloud API registration saves an encrypted PIN and the health check doe
     calls.some((x) => x.endsWith('/messages') || x.endsWith('/deregister')),
     false,
   );
+});
+
+test('signed incoming messages and replies use only the workspace’s own business assets', async () => {
+  const phone = '919876540100';
+  const chatId = (await chatHash(phone)).slice(0, 32);
+  const original = selected;
+  const chat = (uid: string, sendReply = false) =>
+    handleAccountChat(
+      new Request(`${origin}/api/account/inbox/${chatId}${sendReply ? '/send' : ''}`, {
+        method: sendReply ? 'POST' : 'GET',
+        headers: { Authorization: 'Bearer ' + tokens[uid], Origin: origin },
+        ...(sendReply
+          ? { body: JSON.stringify({ text: 'Business reply', requestId: crypto.randomUUID() }) }
+          : {}),
+      }),
+      env,
+      send,
+    );
+  try {
+    for (const uid of [users[0], users[2]]) {
+      const connection = await readConnection(uid);
+      selected = {
+        ...original,
+        waba: connection.businessAccountId,
+        phoneId: connection.phoneNumberId,
+      };
+      const inbound = {
+        messages: [
+          {
+            id: `wamid.fixture.tenant.${uid}`,
+            from: phone,
+            timestamp: String(Math.floor(Date.now() / 1000)),
+            type: 'text',
+            text: { body: `Message for ${uid}` },
+          },
+        ],
+      };
+      assert.equal((await callback(uid, 'messages', inbound, false, '99999999')).status, 200);
+      assert.equal((await chat(uid)).status, 404);
+      assert.equal((await callback(uid, 'messages', inbound)).status, 200);
+      const detailResponse = await chat(uid);
+      assert.equal(detailResponse.status, 200);
+      const detail = await detailResponse.json();
+      assert.equal(detail.windowOpen, true);
+      assert.deepEqual(
+        detail.messages.map((message: any) => message.text),
+        [`Message for ${uid}`],
+      );
+      const reply = await chat(uid, true);
+      assert.equal(reply.status, 201, await reply.text());
+      assert.deepEqual(replies.at(-1), {
+        phoneId: connection.phoneNumberId,
+        authorization: `Bearer ${connection.accessToken}`,
+        to: phone,
+      });
+    }
+  } finally {
+    selected = original;
+  }
 });

@@ -29,7 +29,7 @@ test('only actual HTTPS Facebook origins can provide selected WhatsApp assets', 
   });
   assert.equal(
     readEmbeddedEvent('https://www.facebook.com', { ...event, event: 'FINISH_ONLY_WABA' }),
-    null,
+    'missing-phone',
   );
   assert.equal(
     readEmbeddedEvent('https://www.facebook.com', { type: 'WA_EMBEDDED_SIGNUP', event: 'CANCEL' }),

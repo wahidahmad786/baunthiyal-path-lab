@@ -430,14 +430,7 @@ export async function handleWhatsAppWebhook(
     const store = await ChatStore.open(env, uid, send, undefined, true);
     const connectionEntry = await readChatConnectionEntry(store);
     const connection = connectionEntry?.record;
-    if (
-      request.method === 'GET' &&
-      (!connection?.verifyToken ||
-        !(await equalSecret(
-          url.searchParams.get('hub.verify_token') || '',
-          connection.verifyToken,
-        )))
-    ) {
+    if (request.method === 'GET') {
       const pending = await pendingEmbeddedChallenge(
         store,
         url.searchParams.get('hub.verify_token') || '',
@@ -487,6 +480,11 @@ export async function handleWhatsAppWebhook(
     let processed = 0;
     let matchedSender = false;
     for (const entry of payload.entry) {
+      if (
+        connection.connectionMethod === 'embedded_signup' &&
+        entry?.id !== connection.businessAccountId
+      )
+        continue;
       const changes = Array.isArray(entry?.changes) ? entry.changes : [];
       if (changes.length > 100) throw new ChatError(413, 'Too many callback changes.');
       for (const change of changes) {

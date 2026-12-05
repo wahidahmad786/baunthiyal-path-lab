@@ -30,7 +30,7 @@ export type EmbeddedStatus = {
 export function readEmbeddedEvent(
   origin: string,
   value: unknown,
-): EmbeddedAssets | 'cancel' | 'error' | null {
+): EmbeddedAssets | 'cancel' | 'error' | 'missing-phone' | null {
   let host: URL;
   try {
     host = new URL(origin);
@@ -52,6 +52,7 @@ export function readEmbeddedEvent(
   if (!data || data.type !== 'WA_EMBEDDED_SIGNUP') return null;
   if (data.event === 'CANCEL') return 'cancel';
   if (data.event === 'ERROR') return 'error';
+  if (data.event === 'FINISH_ONLY_WABA') return 'missing-phone';
   const parsed = embeddedCompletionSchema.omit({ code: true, sessionId: true }).safeParse({
     wabaId: data.data?.waba_id,
     ...(data.data?.phone_number_id ? { phoneNumberId: data.data.phone_number_id } : {}),
